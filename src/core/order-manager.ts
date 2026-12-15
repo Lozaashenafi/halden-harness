@@ -3,14 +3,16 @@ import path from "node:path";
 import type {
   OrderInput,
   OrderProcessor,
+  OrderProcessorContext,
   OrderRecord,
-  OrderStatus,
+  OrderState,
   OrderStatusResult,
+  OrderStatusUpdate,
   SubmitOrderResult,
 } from "../types/order.js";
 
 const STORE_FILE_NAME = "orders.json";
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;
 const MAX_ERROR_MESSAGE_LENGTH = 300;
 
 type OrderStoreFile = {
@@ -23,6 +25,16 @@ export type OrderManagerOptions = {
   processor?: OrderProcessor;
   resumePending?: boolean;
 };
+
+const VALID_STATES: readonly OrderState[] = [
+  "queued",
+  "discovering",
+  "building",
+  "testing",
+  "deploying",
+  "live",
+  "failed",
+];
 
 /**
  * Turn an unknown error into a short, single-line message.
@@ -42,6 +54,54 @@ function safeErrorMessage(error: unknown): string {
   return singleLine.slice(0, MAX_ERROR_MESSAGE_LENGTH);
 }
 
+function isValidOrderRecord(value: unknown): value is OrderRecord {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const record = value as Partial<OrderRecord>;
+
+  if (!record.order || typeof record.order !== "object") {
+    return false;
+  }
+
+  const order = record.order as Partial<OrderInput>;
+
+  if (
+    typeof order.order_id !== "string" ||
+    order.order_id.length === 0 ||
+    typeof order.run_id !== "string" ||
+    order.run_id.length === 0 ||
+    (order.kind !== "new_product" && order.kind !== "change") ||
+    typeof order.client_name !== "string" ||
+    typeof order.request_text !== "string" ||
+    !order.world ||
+    typeof order.world !== "object" ||
+    typeof order.virtual_now !== "string"
+  ) {
+    return false;
+  }
+
+  if (order.kind === "change" && typeof order.product_id !== "string") {
+    return false;
+  }
+
+  if (
+    typeof record.product_id !== "string" ||
+    record.product_id.length === 0 ||
+    typeof record.state !== "string" ||
+    !VALID_STATES.includes(record.state as OrderState) ||
+    typeof record.created_at !== "string" ||
+    typeof record.updated_at !== "string" ||
+    !record.acknowledgment ||
+    typeof record.acknowledgment.accepted !== "boolean"
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 /**
  * Owns order records in memory and on disk.
  *
@@ -54,7 +114,6 @@ export class OrderManager {
   private readonly storePath: string;
   private readonly processor: OrderProcessor;
   private readonly ordersByOrderId = new Map<string, OrderRecord>();
-  private readonly ordersByRequestId = new Map<string, OrderRecord>();
   private readonly processingIds = new Set<string>();
   private pendingTasks = 0;
   private idleResolvers: Array<() => void> = [];
@@ -67,7 +126,7 @@ export class OrderManager {
 
     if (options.resumePending ?? true) {
       for (const record of this.ordersByOrderId.values()) {
-        if (record.status === "accepted" || record.status === "processing") {
+        if (record.state !== "live" && record.state !== "failed") {
           this.schedule(record.order.order_id);
         }
       }
@@ -76,40 +135,38 @@ export class OrderManager {
 
   /**
    * Accept an order, persist it, and start background processing.
-   * A repeated order_id or request_id returns the original acknowledgment.
+   * The same order_id twice is one order and returns the first acknowledgment.
    */
   submitOrder(input: OrderInput): SubmitOrderResult {
-    const existing =
-      this.ordersByOrderId.get(input.order_id) ??
-      this.ordersByRequestId.get(input.request_id);
+    const existing = this.ordersByOrderId.get(input.order_id);
 
     if (existing) {
       return { ...existing.acknowledgment };
     }
 
+    const productId =
+      input.kind === "change" ? input.product_id : (input.product_id ?? input.order_id);
     const now = new Date().toISOString();
     const order = structuredClone(input);
     const acknowledgment: SubmitOrderResult = {
-      order_id: order.order_id,
-      request_id: order.request_id,
-      status: "accepted",
+      accepted: true,
+      product_id: productId,
     };
     const record: OrderRecord = {
       order,
-      status: "accepted",
+      product_id: productId,
+      state: "queued",
       acknowledgment,
       created_at: now,
       updated_at: now,
     };
 
     this.ordersByOrderId.set(order.order_id, record);
-    this.ordersByRequestId.set(order.request_id, record);
 
     try {
       this.persist();
     } catch (error) {
       this.ordersByOrderId.delete(order.order_id);
-      this.ordersByRequestId.delete(order.request_id);
       throw error;
     }
 
@@ -120,11 +177,6 @@ export class OrderManager {
 
   getOrder(orderId: string): OrderRecord | undefined {
     const record = this.ordersByOrderId.get(orderId);
-    return record ? structuredClone(record) : undefined;
-  }
-
-  getOrderByRequestId(requestId: string): OrderRecord | undefined {
-    const record = this.ordersByRequestId.get(requestId);
     return record ? structuredClone(record) : undefined;
   }
 
@@ -140,16 +192,18 @@ export class OrderManager {
       return undefined;
     }
 
-    const result: OrderStatusResult = {
-      order_id: record.order.order_id,
-      request_id: record.order.request_id,
-      status: record.status,
-      created_at: record.created_at,
-      updated_at: record.updated_at,
-    };
+    const result: OrderStatusResult = { state: record.state };
 
-    if (record.error) {
-      result.error = { message: record.error.message };
+    if (record.stage !== undefined) {
+      result.stage = record.stage;
+    }
+
+    if (record.note !== undefined) {
+      result.note = record.note;
+    }
+
+    if (record.release !== undefined) {
+      result.release = record.release;
     }
 
     return result;
@@ -188,6 +242,38 @@ export class OrderManager {
     });
   }
 
+  private applyStatusUpdate(
+    orderId: string,
+    record: OrderRecord,
+    update: OrderStatusUpdate,
+  ): void {
+    if (
+      this.ordersByOrderId.get(orderId) !== record ||
+      !this.processingIds.has(orderId)
+    ) {
+      return;
+    }
+
+    if (update.state !== undefined) {
+      record.state = update.state;
+    }
+
+    if (update.stage !== undefined) {
+      record.stage = update.stage;
+    }
+
+    if (update.note !== undefined) {
+      record.note = update.note;
+    }
+
+    if (update.release !== undefined) {
+      record.release = update.release;
+    }
+
+    record.updated_at = new Date().toISOString();
+    this.persistSafely();
+  }
+
   private async processOrder(orderId: string): Promise<void> {
     if (this.processingIds.has(orderId)) {
       return;
@@ -195,30 +281,22 @@ export class OrderManager {
 
     const record = this.ordersByOrderId.get(orderId);
 
-    if (!record || record.status === "completed" || record.status === "failed") {
+    if (!record || record.state === "live" || record.state === "failed") {
       return;
     }
 
     this.processingIds.add(orderId);
 
+    const context: OrderProcessorContext = {
+      updateStatus: (update) => this.applyStatusUpdate(orderId, record, update),
+    };
+
     try {
-      record.status = "processing";
-      record.updated_at = new Date().toISOString();
-      delete record.error;
-      this.persistSafely();
-
-      await this.processor(structuredClone(record.order));
-
-      if (this.ordersByOrderId.get(orderId) === record) {
-        record.status = "completed";
-        record.updated_at = new Date().toISOString();
-        delete record.error;
-        this.persistSafely();
-      }
+      await this.processor(structuredClone(record.order), context);
     } catch (error) {
       if (this.ordersByOrderId.get(orderId) === record) {
-        record.status = "failed";
-        record.error = { message: safeErrorMessage(error) };
+        record.state = "failed";
+        record.note = safeErrorMessage(error);
         record.updated_at = new Date().toISOString();
         this.persistSafely();
       }
@@ -239,21 +317,8 @@ export class OrderManager {
       throw new Error("Order store file is not valid.");
     }
 
-    const validStatuses: OrderStatus[] = [
-      "accepted",
-      "processing",
-      "completed",
-      "failed",
-    ];
     const found = parsed.orders.find(
-      (item) =>
-        item &&
-        item.order &&
-        item.order.order_id === orderId &&
-        typeof item.order.request_id === "string" &&
-        validStatuses.includes(item.status) &&
-        typeof item.created_at === "string" &&
-        typeof item.updated_at === "string",
+      (item) => isValidOrderRecord(item) && item.order.order_id === orderId,
     );
 
     return found ? structuredClone(found) : undefined;
@@ -272,24 +337,17 @@ export class OrderManager {
     }
 
     for (const record of parsed.orders) {
-      if (!record || !record.order || !record.acknowledgment) {
+      if (!isValidOrderRecord(record)) {
         continue;
       }
 
       const orderId = record.order.order_id;
-      const requestId = record.order.request_id;
 
-      if (
-        typeof orderId !== "string" ||
-        typeof requestId !== "string" ||
-        this.ordersByOrderId.has(orderId) ||
-        this.ordersByRequestId.has(requestId)
-      ) {
+      if (this.ordersByOrderId.has(orderId)) {
         continue;
       }
 
       this.ordersByOrderId.set(orderId, record);
-      this.ordersByRequestId.set(requestId, record);
     }
   }
 

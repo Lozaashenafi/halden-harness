@@ -9,7 +9,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { buildWebhookSignature } from "../src/auth.js";
 import { OrderManager } from "../src/core/order-manager.js";
 import { createHttpServer } from "../src/server.js";
-import type { OrderInput, OrderRecord } from "../src/types/order.js";
+import type {
+  NewProductOrderInput,
+  OrderProcessor,
+  OrderRecord,
+} from "../src/types/order.js";
 
 // Test-only secret. This is not a real credential.
 const TEST_SECRET = `whsec_${Buffer.from(
@@ -17,6 +21,16 @@ const TEST_SECRET = `whsec_${Buffer.from(
   "utf8",
 ).toString("base64")}`;
 let webhookCounter = 0;
+
+const WORLD = {
+  mcp_url: "https://world.example.test/mcp",
+  factory_token: "factory-test-token",
+  app_token: "app-test-token",
+  webhook_secret: "whsec_world-test-secret",
+  inbound_url: "https://world.example.test/inbound",
+  inbound_secret: "inbound-test-secret",
+  expires_at: "2026-12-15T12:00:00.000Z",
+};
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "halden-status-"));
@@ -26,13 +40,17 @@ function removeTempDir(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-function validOrder(overrides: Partial<OrderInput> = {}): OrderInput {
+function newProductOrder(
+  overrides: Partial<NewProductOrderInput> = {},
+): NewProductOrderInput {
   return {
     order_id: "order-1",
-    request_id: "request-1",
-    customer_name: "Test Customer",
-    delivery_address: "1 Trail Road",
-    items: [{ name: "Trail bar", quantity: 2 }],
+    run_id: "run-1",
+    kind: "new_product",
+    client_name: "Halden Trail",
+    request_text: "Build a returns and refund desk for our support team.",
+    world: { ...WORLD },
+    virtual_now: "2026-12-14T06:00:00.000Z",
     ...overrides,
   };
 }
@@ -53,7 +71,7 @@ function seedStore(dir: string, records: OrderRecord[]): void {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, "orders.json"),
-    JSON.stringify({ version: 1, orders: records }, null, 2),
+    JSON.stringify({ version: 2, orders: records }, null, 2),
     "utf8",
   );
 }
@@ -100,7 +118,10 @@ function createSigningFetch(): typeof fetch {
   };
 }
 
-async function startTestServer(orderManager: OrderManager): Promise<{
+async function startTestServer(
+  dir: string,
+  orderManager: OrderManager,
+): Promise<{
   close: () => Promise<void>;
   baseUrl: string;
 }> {
@@ -110,6 +131,7 @@ async function startTestServer(orderManager: OrderManager): Promise<{
     mcpPath: "/mcp",
     signingSecret: TEST_SECRET,
     maxSignatureAgeSeconds: 300,
+    ordersDir: dir,
     orderManager,
   });
 
@@ -159,27 +181,24 @@ async function callOrderStatus(
   return JSON.parse(first.text) as Record<string, unknown>;
 }
 
-test("MCP client can call order_status and see an accepted order", async () => {
+test("MCP client can call order_status and sees a queued order", async () => {
   const dir = makeTempDir();
   const now = new Date().toISOString();
-  const order = validOrder();
+  const order = newProductOrder();
 
-  // Keep resumePending false so the seeded accepted order stays accepted.
+  // Keep resumePending false so the seeded queued order stays queued.
   seedStore(dir, [
     {
       order,
-      status: "accepted",
-      acknowledgment: {
-        order_id: "order-1",
-        request_id: "request-1",
-        status: "accepted",
-      },
+      product_id: "order-1",
+      state: "queued",
+      acknowledgment: { accepted: true, product_id: "order-1" },
       created_at: now,
       updated_at: now,
     },
   ]);
   const manager = new OrderManager({ storageDir: dir, resumePending: false });
-  const app = await startTestServer(manager);
+  const app = await startTestServer(dir, manager);
   const client = await connectClient(app.baseUrl);
 
   try {
@@ -187,13 +206,8 @@ test("MCP client can call order_status and see an accepted order", async () => {
     assert.ok(listed.tools.some((tool) => tool.name === "order_status"));
 
     const status = await callOrderStatus(client, "order-1");
-    assert.deepEqual(status, {
-      order_id: "order-1",
-      request_id: "request-1",
-      status: "accepted",
-      created_at: now,
-      updated_at: now,
-    });
+    assert.deepEqual(status, { state: "queued" });
+    assert.deepEqual(Object.keys(status), ["state"]);
   } finally {
     await client.close();
     await app.close();
@@ -201,26 +215,34 @@ test("MCP client can call order_status and see an accepted order", async () => {
   }
 });
 
-test("order_status returns processing while work is running", async () => {
+test("order_status reports background progress while work is running", async () => {
   const dir = makeTempDir();
   const gate = deferred();
-  const manager = new OrderManager({
-    storageDir: dir,
-    processor: async () => {
-      await gate.promise;
-    },
-  });
-  const app = await startTestServer(manager);
+  const processor: OrderProcessor = async (_order, { updateStatus }) => {
+    updateStatus({
+      state: "discovering",
+      stage: "analyse",
+      note: "Asking the client's people questions.",
+    });
+    await gate.promise;
+    updateStatus({ state: "live", release: "1.0.0" });
+  };
+  const manager = new OrderManager({ storageDir: dir, processor });
+  const app = await startTestServer(dir, manager);
   const client = await connectClient(app.baseUrl);
 
   try {
-    manager.submitOrder(validOrder());
+    manager.submitOrder(newProductOrder());
     await tick();
 
     const status = await callOrderStatus(client, "order-1");
-    assert.equal(status.status, "processing");
-    assert.equal(status.order_id, "order-1");
-    assert.equal(status.request_id, "request-1");
+    assert.deepEqual(status, {
+      state: "discovering",
+      stage: "analyse",
+      note: "Asking the client's people questions.",
+    });
+    assert.equal(status.order_id, undefined);
+    assert.equal(status.status, undefined);
 
     gate.resolve();
     await manager.waitForIdle();
@@ -231,23 +253,33 @@ test("order_status returns processing while work is running", async () => {
   }
 });
 
-test("order_status returns completed after processing finishes", async () => {
+test("order_status returns live with stage, note and release after processing", async () => {
   const dir = makeTempDir();
   const manager = new OrderManager({
     storageDir: dir,
-    processor: async () => {},
+    processor: async (_order, { updateStatus }) => {
+      updateStatus({
+        state: "live",
+        stage: "deploy",
+        note: "Released version 1.0.0.",
+        release: "1.0.0",
+      });
+    },
   });
-  const app = await startTestServer(manager);
+  const app = await startTestServer(dir, manager);
   const client = await connectClient(app.baseUrl);
 
   try {
-    manager.submitOrder(validOrder());
+    manager.submitOrder(newProductOrder());
     await manager.waitForIdle();
 
     const status = await callOrderStatus(client, "order-1");
-    assert.equal(status.status, "completed");
-    assert.equal(status.order_id, "order-1");
-    assert.equal(status.error, undefined);
+    assert.deepEqual(status, {
+      state: "live",
+      stage: "deploy",
+      note: "Released version 1.0.0.",
+      release: "1.0.0",
+    });
   } finally {
     await client.close();
     await app.close();
@@ -255,7 +287,7 @@ test("order_status returns completed after processing finishes", async () => {
   }
 });
 
-test("order_status returns failed with a safe error", async () => {
+test("order_status returns failed with a safe note", async () => {
   const dir = makeTempDir();
   const manager = new OrderManager({
     storageDir: dir,
@@ -263,22 +295,22 @@ test("order_status returns failed with a safe error", async () => {
       throw new Error(`first line\nsecond line ${"x".repeat(500)}`);
     },
   });
-  const app = await startTestServer(manager);
+  const app = await startTestServer(dir, manager);
   const client = await connectClient(app.baseUrl);
 
   try {
-    manager.submitOrder(validOrder());
+    manager.submitOrder(newProductOrder());
     await manager.waitForIdle();
 
     const status = await callOrderStatus(client, "order-1");
-    assert.equal(status.status, "failed");
+    assert.deepEqual(Object.keys(status).sort(), ["note", "state"]);
+    assert.equal(status.state, "failed");
 
-    const error = status.error as { message?: string } | undefined;
-    assert.ok(error);
-    assert.equal(typeof error.message, "string");
-    assert.ok((error.message as string).length <= 300);
-    assert.equal((error.message as string).includes("\n"), false);
-    assert.equal((error.message as string).includes("first line"), true);
+    const note = status.note as string;
+    assert.equal(typeof note, "string");
+    assert.ok(note.length <= 300);
+    assert.equal(note.includes("\n"), false);
+    assert.equal(note.includes("first line"), true);
   } finally {
     await client.close();
     await app.close();
@@ -292,7 +324,7 @@ test("order_status returns a safe error for an unknown order ID", async () => {
     storageDir: dir,
     processor: async () => {},
   });
-  const app = await startTestServer(manager);
+  const app = await startTestServer(dir, manager);
   const client = await connectClient(app.baseUrl);
 
   try {
@@ -318,11 +350,13 @@ test("order_status reflects persisted state after a manager restart", async () =
   const dir = makeTempDir();
   const firstManager = new OrderManager({
     storageDir: dir,
-    processor: async () => {},
+    processor: async (_order, { updateStatus }) => {
+      updateStatus({ state: "live", stage: "deploy", release: "1.0.0" });
+    },
   });
 
   try {
-    firstManager.submitOrder(validOrder());
+    firstManager.submitOrder(newProductOrder());
     await firstManager.waitForIdle();
 
     let restartCalls = 0;
@@ -332,14 +366,16 @@ test("order_status reflects persisted state after a manager restart", async () =
         restartCalls += 1;
       },
     });
-    const app = await startTestServer(secondManager);
+    const app = await startTestServer(dir, secondManager);
     const client = await connectClient(app.baseUrl);
 
     try {
       const status = await callOrderStatus(client, "order-1");
-      assert.equal(status.status, "completed");
-      assert.equal(status.order_id, "order-1");
-      assert.equal(status.request_id, "request-1");
+      assert.deepEqual(status, {
+        state: "live",
+        stage: "deploy",
+        release: "1.0.0",
+      });
       assert.equal(restartCalls, 0);
     } finally {
       await client.close();

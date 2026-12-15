@@ -1,63 +1,46 @@
-import type { OrderInput } from "./order.js";
-
-export type DeliveryStatus =
-  | "accepted"
-  | "processing"
-  | "delivered"
-  | "failed";
-
-export type DeliveryError = {
-  message: string;
+/** Factory contract v1 deliver input. */
+export type DeliverInput = {
+  product_id: string;
+  request_id: string;
+  kind: string;
+  virtual_now: string;
+  payload: unknown;
 };
 
-export type DeliveryAuditOutcome =
-  | "started"
-  | "completed"
-  | "skipped"
-  | "failed";
+export type DeliverStatus = "handled" | "deferred" | "rejected";
 
-export type DeliveryAuditEntry = {
-  at: string;
-  stage: string;
-  action: string;
-  outcome: DeliveryAuditOutcome;
-  detail?: string;
+/** Factory contract v1 deliver output. */
+export type DeliverResult = {
+  request_id: string;
+  status: DeliverStatus;
+  served_by_version?: string;
+  summary?: string;
 };
 
-export type DeliveryContext = {
-  order: OrderInput;
-  deadline_at: string;
-  practice: boolean;
-  client_info?: Record<string, unknown>;
-  services?: unknown;
-  mold?: unknown;
-  release?: unknown;
-  change_orders?: unknown;
-  approval_granted?: boolean;
+export type DeliveryHandlerResult = Omit<DeliverResult, "request_id">;
+
+export type DeliveryHandler = (
+  input: DeliverInput,
+) => Promise<DeliveryHandlerResult> | DeliveryHandlerResult;
+
+export type DeliveryRecord = {
+  result: DeliverResult;
+  product_id: string;
+  kind: string;
+  virtual_now: string;
+  created_at: string;
+  updated_at: string;
 };
 
 /**
- * External workflow steps for a delivery.
+ * Refund policy types for the generic refund utility.
  *
- * Required integrations: discoverServices, createMold, recordRelease,
- * and deliverOrder. Other steps run only when an adapter is configured.
- * A missing required adapter makes the delivery fail instead of
- * pretending that the step succeeded.
+ * Refund decisions are product logic, not part of Factory contract v1.
+ * The order value is kept as unknown so the utility is not tied to the
+ * factory order shape.
  */
-export type DeliveryIntegrations = {
-  gatherClientInfo?: (
-    context: DeliveryContext,
-  ) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
-  discoverServices?: (context: DeliveryContext) => Promise<unknown> | unknown;
-  createMold?: (context: DeliveryContext) => Promise<unknown> | unknown;
-  recordRelease?: (context: DeliveryContext) => Promise<unknown> | unknown;
-  applyChangeOrders?: (context: DeliveryContext) => Promise<unknown> | unknown;
-  requestApproval?: (context: DeliveryContext) => Promise<boolean> | boolean;
-  deliverOrder?: (context: DeliveryContext) => Promise<unknown> | unknown;
-};
-
 export type RefundContext = {
-  order: OrderInput;
+  order: unknown;
   delivery_error: string;
   at: string;
 };
@@ -82,28 +65,3 @@ export type DeliveryRefund = {
   applied: boolean;
   error?: string;
 };
-
-export type DeliveryResult = {
-  order_id: string;
-  request_id: string;
-  status: DeliveryStatus;
-  created_at: string;
-  updated_at: string;
-  delivered_at?: string;
-  error?: DeliveryError;
-};
-
-export type DeliveryRecord = DeliveryResult & {
-  deadline_at: string;
-  audit: DeliveryAuditEntry[];
-  refund?: DeliveryRefund;
-  services?: unknown;
-  mold?: unknown;
-  release?: unknown;
-  change_orders?: unknown;
-  approval_granted?: boolean;
-};
-
-export type DeliverOutcome =
-  | { ok: true; result: DeliveryResult }
-  | { ok: false; error: "order_not_found" | "order_not_ready" };

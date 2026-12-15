@@ -1,49 +1,84 @@
-export type OrderItem = {
-  name: string;
-  quantity: number;
+export type OrderKind = "new_product" | "change";
+
+export type WorldContext = {
+  mcp_url: string;
+  factory_token: string;
+  app_token: string;
+  webhook_secret: string;
+  inbound_url: string;
+  inbound_secret: string;
+  expires_at: string;
 };
 
-export type OrderInput = {
+export type ModelGateway = Record<string, unknown>;
+
+type OrderInputBase = {
   order_id: string;
-  request_id: string;
-  customer_name: string;
-  delivery_address: string;
-  items: OrderItem[];
-  notes?: string;
+  run_id: string;
+  client_name: string;
+  request_text: string;
+  world: WorldContext;
+  virtual_now: string;
+  model_gateway?: ModelGateway;
 };
 
-export type OrderStatus =
-  | "accepted"
-  | "processing"
-  | "completed"
+export type NewProductOrderInput = OrderInputBase & {
+  kind: "new_product";
+  product_id?: string;
+};
+
+export type ChangeOrderInput = OrderInputBase & {
+  kind: "change";
+  product_id: string;
+};
+
+export type OrderInput = NewProductOrderInput | ChangeOrderInput;
+
+/** States defined by Factory contract v1 for order_status. */
+export type OrderState =
+  | "queued"
+  | "discovering"
+  | "building"
+  | "testing"
+  | "deploying"
+  | "live"
   | "failed";
 
+/** Factory contract v1 submit_order output. */
 export type SubmitOrderResult = {
-  order_id: string;
-  request_id: string;
-  status: "accepted";
+  accepted: boolean;
+  product_id?: string;
+  message?: string;
 };
 
-export type OrderError = {
-  message: string;
+/** Factory contract v1 order_status output. */
+export type OrderStatusResult = {
+  state: OrderState;
+  stage?: string;
+  note?: string;
+  release?: string;
 };
+
+export type OrderStatusUpdate = Partial<OrderStatusResult>;
 
 export type OrderRecord = {
   order: OrderInput;
-  status: OrderStatus;
+  /** For new_product this defaults to order_id. For change it is required. */
+  product_id: string;
+  state: OrderState;
+  stage?: string;
+  note?: string;
+  release?: string;
   acknowledgment: SubmitOrderResult;
   created_at: string;
   updated_at: string;
-  error?: OrderError;
 };
 
-export type OrderStatusResult = {
-  order_id: string;
-  request_id: string;
-  status: OrderStatus;
-  created_at: string;
-  updated_at: string;
-  error?: OrderError;
+export type OrderProcessorContext = {
+  updateStatus: (update: OrderStatusUpdate) => void;
 };
 
-export type OrderProcessor = (order: OrderInput) => void | Promise<void>;
+export type OrderProcessor = (
+  order: OrderInput,
+  context: OrderProcessorContext,
+) => void | Promise<void>;

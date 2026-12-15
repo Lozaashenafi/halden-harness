@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { OrderStatusResult, SubmitOrderResult } from "../types/order.js";
 
 export const CONTRACT_VERSION = "1";
 export const HARNESS_NAME = "halden-harness";
@@ -40,43 +41,87 @@ export function describeHarness(): DescribeResult {
   };
 }
 
+const worldSchema = z
+  .object({
+    mcp_url: z.string().trim().min(1).max(2048),
+    factory_token: z.string().min(1).max(4096),
+    app_token: z.string().min(1).max(4096),
+    webhook_secret: z.string().min(1).max(4096),
+    inbound_url: z.string().trim().min(1).max(2048),
+    inbound_secret: z.string().min(1).max(4096),
+    expires_at: z.string().trim().min(1).max(256),
+  })
+  .strict();
+
+const submitOrderBaseFields = {
+  order_id: z.string().trim().min(1).max(256),
+  run_id: z.string().trim().min(1).max(256),
+  client_name: z.string().trim().min(1).max(500),
+  request_text: z.string().min(1).max(100000),
+  world: worldSchema,
+  virtual_now: z.string().trim().min(1).max(256),
+  model_gateway: z.record(z.string(), z.unknown()).optional(),
+};
+
+/**
+ * Factory contract v1 submit_order input.
+ *
+ * product_id is required when kind is "change". For "new_product" it is
+ * optional and defaults to order_id.
+ */
+export const submitOrderInputSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      ...submitOrderBaseFields,
+      kind: z.literal("new_product"),
+      product_id: z.string().trim().min(1).max(256).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...submitOrderBaseFields,
+      kind: z.literal("change"),
+      product_id: z.string().trim().min(1).max(256),
+    })
+    .strict(),
+]);
+
+export type SubmitOrderInput = z.infer<typeof submitOrderInputSchema>;
+
 export const SUBMIT_ORDER_TOOL = {
   name: "submit_order",
   description:
-    "Accept a delivery order, store it, start background processing, and return an immediate acknowledgment. Repeated order_id or request_id values return the original acknowledgment.",
+    "Accept a Factory contract v1 order (new_product or change), store it, start background processing, and return an immediate acknowledgment. A repeated order_id returns the original acknowledgment and starts no new work.",
 };
 
-/** Zod schema used by the MCP server to validate submit_order input. */
-export const submitOrderInputSchema = z
+/** Zod schema used by the MCP server to validate order_status input. */
+export const orderStatusInputSchema = z
   .object({
-    order_id: z.string().trim().min(1).max(128),
-    request_id: z.string().trim().min(1).max(128),
-    customer_name: z.string().trim().min(1).max(200),
-    delivery_address: z.string().trim().min(1).max(500),
-    items: z
-      .array(
-        z
-          .object({
-            name: z.string().trim().min(1).max(200),
-            quantity: z.number().int().min(1).max(1000),
-          })
-          .strict(),
-      )
-      .min(1)
-      .max(100),
-    notes: z.string().trim().max(1000).optional(),
+    order_id: z.string().trim().min(1).max(256),
   })
   .strict();
 
 export const ORDER_STATUS_TOOL = {
   name: "order_status",
   description:
-    "Return the current persisted status of an order, including timestamps and any stored processing error.",
+    "Return the current state of an order: state (queued, discovering, building, testing, deploying, live, failed), with optional stage, note and release.",
 };
 
-/** Zod schema used by the MCP server to validate order_status input. */
-export const orderStatusInputSchema = z
+export const DELIVER_TOOL = {
+  name: "deliver",
+  description:
+    "Accept one delivery for a live product and return its first result. A repeated request_id returns the first result and changes nothing.",
+};
+
+/** Factory contract v1 deliver input. */
+export const deliverInputSchema = z
   .object({
-    order_id: z.string().trim().min(1).max(128),
+    product_id: z.string().trim().min(1).max(256),
+    request_id: z.string().trim().min(1).max(256),
+    kind: z.string().trim().min(1).max(256),
+    virtual_now: z.string().trim().min(1).max(256),
+    payload: z.json(),
   })
   .strict();
+
+export type { OrderStatusResult, SubmitOrderResult };

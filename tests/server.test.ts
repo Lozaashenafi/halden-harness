@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -61,12 +64,14 @@ async function startTestServer(): Promise<{
   close: () => Promise<void>;
   baseUrl: string;
 }> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "halden-server-"));
   const server = createHttpServer({
     host: "127.0.0.1",
     port: 0,
     mcpPath: "/mcp",
     signingSecret: TEST_SECRET,
     maxSignatureAgeSeconds: 300,
+    ordersDir: dir,
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -78,10 +83,12 @@ async function startTestServer(): Promise<{
 
   return {
     baseUrl: `http://127.0.0.1:${port}`,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: async () => {
+      await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-      }),
+      });
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 

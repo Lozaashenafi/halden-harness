@@ -30,6 +30,12 @@ function headerValue(
   return value;
 }
 
+/** Read and trim the webhook-id header value. */
+export function getWebhookId(headers: IncomingHttpHeaders): string | undefined {
+  const value = headerValue(headers, WEBHOOK_ID_HEADER)?.trim();
+  return value && value.length > 0 ? value : undefined;
+}
+
 /**
  * Standard Webhooks secrets start with "whsec_" and hold base64 data.
  * The HMAC key is the decoded bytes. A secret without the prefix is used
@@ -126,7 +132,7 @@ export function checkWebhookSignature(
   config: AuthConfig,
   nowMs: number = Date.now(),
 ): AuthFailure | null {
-  const webhookId = headerValue(headers, WEBHOOK_ID_HEADER)?.trim();
+  const webhookId = getWebhookId(headers);
   const timestamp = headerValue(headers, WEBHOOK_TIMESTAMP_HEADER)?.trim();
   const signatureHeader = headerValue(
     headers,

@@ -1,8 +1,17 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { checkWebhookSignature, decodeSigningSecret } from "./auth.js";
+import {
+  checkWebhookSignature,
+  decodeSigningSecret,
+  getWebhookId,
+} from "./auth.js";
 import { HARNESS_NAME, HARNESS_VERSION } from "./contract/tools.js";
+import { DeliveryManager } from "./core/delivery-handler.js";
 import { OrderManager } from "./core/order-manager.js";
+import {
+  WebhookIdempotencyStore,
+  type CachedWebhookResponse,
+} from "./core/webhook-idempotency.js";
 import { createHarnessMcpServer } from "./services/mcp-server.js";
 
 export type ServerConfig = {
@@ -13,6 +22,8 @@ export type ServerConfig = {
   maxSignatureAgeSeconds: number;
   ordersDir?: string;
   orderManager?: OrderManager;
+  deliveryManager?: DeliveryManager;
+  webhookIdempotencyStore?: WebhookIdempotencyStore;
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -79,13 +90,115 @@ function parseJsonBody(rawBody: Buffer): unknown {
   }
 }
 
+type ResponseCapture = {
+  finished: Promise<CachedWebhookResponse | undefined>;
+};
+
+/**
+ * Record the response bytes and status while the MCP transport writes them.
+ * The captured response is replayed for a repeated webhook-id.
+ */
+function captureResponse(res: ServerResponse): ResponseCapture {
+  const chunks: Buffer[] = [];
+  const originalWrite = res.write;
+  const originalEnd = res.end;
+
+  const collect = (chunk: unknown, encoding?: unknown): void => {
+    if (typeof chunk === "string") {
+      const enc =
+        typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8";
+      chunks.push(Buffer.from(chunk, enc));
+      return;
+    }
+
+    if (Buffer.isBuffer(chunk)) {
+      chunks.push(Buffer.from(chunk));
+      return;
+    }
+
+    if (chunk instanceof Uint8Array) {
+      chunks.push(Buffer.from(chunk));
+    }
+  };
+
+  res.write = function (this: ServerResponse, ...args: unknown[]) {
+    collect(args[0], args[1]);
+    return (originalWrite as (...inner: unknown[]) => boolean).apply(this, args);
+  } as ServerResponse["write"];
+
+  res.end = function (this: ServerResponse, ...args: unknown[]) {
+    if (typeof args[0] !== "function") {
+      collect(args[0], args[1]);
+    }
+    return (originalEnd as (...inner: unknown[]) => ServerResponse).apply(
+      this,
+      args,
+    );
+  } as ServerResponse["end"];
+
+  const finished = new Promise<CachedWebhookResponse | undefined>((resolve) => {
+    let done = false;
+
+    const finish = (): void => {
+      if (done) {
+        return;
+      }
+
+      done = true;
+      const contentType = res.getHeader("content-type");
+      const headers: Record<string, string> = {};
+
+      if (typeof contentType === "string") {
+        headers["content-type"] = contentType;
+      }
+
+      resolve({
+        status: res.statusCode,
+        headers,
+        bodyBase64: Buffer.concat(chunks).toString("base64"),
+      });
+    };
+
+    const close = (): void => {
+      if (done || res.writableFinished) {
+        return;
+      }
+
+      done = true;
+      resolve(undefined);
+    };
+
+    res.once("finish", finish);
+    res.once("close", close);
+  });
+
+  return { finished };
+}
+
+function sendCachedResponse(
+  res: ServerResponse,
+  cached: CachedWebhookResponse,
+): void {
+  const body = Buffer.from(cached.bodyBase64, "base64");
+  const headers: Record<string, string> = { ...cached.headers };
+
+  if (!headers["content-type"]) {
+    headers["content-type"] = "application/json; charset=utf-8";
+  }
+
+  headers["content-length"] = String(body.length);
+  res.writeHead(cached.status, headers);
+  res.end(body);
+}
+
 async function handleMcpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   parsedBody: unknown,
   orderManager: OrderManager,
+  deliveryManager: DeliveryManager,
 ): Promise<void> {
-  const server = createHarnessMcpServer(orderManager);
+  const server = createHarnessMcpServer(orderManager, deliveryManager);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
   });
@@ -99,11 +212,73 @@ async function handleMcpRequest(
   await transport.handleRequest(req, res, parsedBody);
 }
 
+async function handleAuthenticatedMcpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  rawBody: Buffer,
+  orderManager: OrderManager,
+  deliveryManager: DeliveryManager,
+  idempotencyStore: WebhookIdempotencyStore,
+): Promise<void> {
+  const webhookId = getWebhookId(req.headers);
+
+  if (!webhookId) {
+    throw new HttpError(401, "missing_webhook_id", "Authentication failed.");
+  }
+
+  for (;;) {
+    const claim = idempotencyStore.claim(webhookId);
+
+    if (claim.type === "cached") {
+      sendCachedResponse(res, claim.response);
+      return;
+    }
+
+    if (claim.type === "inflight") {
+      const response = await claim.promise;
+
+      if (response) {
+        sendCachedResponse(res, response);
+        return;
+      }
+
+      continue;
+    }
+
+    const capture = captureResponse(res);
+
+    try {
+      const parsedBody = parseJsonBody(rawBody);
+      await handleMcpRequest(
+        req,
+        res,
+        parsedBody,
+        orderManager,
+        deliveryManager,
+      );
+      const captured = await capture.finished;
+
+      if (captured && captured.status < 500) {
+        claim.complete(captured);
+      } else {
+        claim.release();
+      }
+    } catch (error) {
+      claim.release();
+      throw error;
+    }
+
+    return;
+  }
+}
+
 async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   config: ServerConfig,
   orderManager: OrderManager,
+  deliveryManager: DeliveryManager,
+  idempotencyStore: WebhookIdempotencyStore,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const pathname = url.pathname;
@@ -151,8 +326,14 @@ async function handleRequest(
       );
     }
 
-    const parsedBody = parseJsonBody(rawBody);
-    await handleMcpRequest(req, res, parsedBody, orderManager);
+    await handleAuthenticatedMcpRequest(
+      req,
+      res,
+      rawBody,
+      orderManager,
+      deliveryManager,
+      idempotencyStore,
+    );
     return;
   }
 
@@ -160,12 +341,24 @@ async function handleRequest(
 }
 
 export function createHttpServer(config: ServerConfig): http.Server {
+  const storageDir = config.ordersDir ?? DEFAULT_ORDERS_DIR;
   const orderManager =
-    config.orderManager ??
-    new OrderManager({ storageDir: config.ordersDir ?? DEFAULT_ORDERS_DIR });
+    config.orderManager ?? new OrderManager({ storageDir });
+  const deliveryManager =
+    config.deliveryManager ?? new DeliveryManager({ storageDir });
+  const idempotencyStore =
+    config.webhookIdempotencyStore ??
+    new WebhookIdempotencyStore({ storageDir });
 
   return http.createServer((req, res) => {
-    handleRequest(req, res, config, orderManager).catch((error: unknown) => {
+    handleRequest(
+      req,
+      res,
+      config,
+      orderManager,
+      deliveryManager,
+      idempotencyStore,
+    ).catch((error: unknown) => {
       if (res.headersSent) {
         res.end();
         return;
