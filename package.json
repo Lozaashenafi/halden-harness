@@ -8,6 +8,8 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "sim:start": "tsx simulator/start.ts",
+    "relay:start": "tsx src/relay/start.ts",
+    "relay:test": "tsx --test tests/relay.test.ts",
     "test:simulation": "tsx simulator/run-scenarios.ts",
     "build": "tsc"
   },

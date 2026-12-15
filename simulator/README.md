@@ -44,7 +44,10 @@ Simulated locally: world tools and services, scripted people replies, the
 Halden Trail app and policy engine, product versions, approval webhooks, the
 order workflow adapter, and the in-process version switch.
 
-Still needed for official Sim Hours: public HTTPS or relay transport, a real
-order workflow, live app version routing and blue-green switching in production
-code, an app webhook receiver, one-open-run enforcement, deadline handling, and
-the real Sim Hours environment.
+Relay transport is now implemented in src/relay and can be started with
+npm run relay:start and tested with npm run relay:test. Production workflow
+features remain unimplemented.
+
+Still needed for official Sim Hours: a real order workflow, live app version
+routing and blue-green switching in production code, an app webhook receiver,
+one-open-run enforcement, deadline handling, and the real Sim Hours environment.
