@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { buildSignature } from "../src/auth.js";
+import { buildWebhookSignature } from "../src/auth.js";
 import {
   CONTRACT_VERSION,
   HARNESS_NAME,
@@ -13,7 +13,12 @@ import {
 import { createHttpServer, readConfig } from "../src/server.js";
 
 // Test-only secret. This is not a real credential.
-const TEST_SECRET = "test-only-registration-secret";
+const TEST_SECRET = `whsec_${Buffer.from(
+  "test-only-registration-secret",
+  "utf8",
+).toString("base64")}`;
+
+let webhookCounter = 0;
 
 function validBody(): string {
   return JSON.stringify({
@@ -29,23 +34,26 @@ function signedHeaders(
   options: {
     secret?: string;
     timestamp?: number;
+    webhookId?: string;
   } = {},
 ): Record<string, string> {
   const secret = options.secret ?? TEST_SECRET;
   const timestamp = String(
     options.timestamp ?? Math.floor(Date.now() / 1000),
   );
+  const webhookId = options.webhookId ?? `wh-test-${++webhookCounter}`;
 
   return {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
-    Authorization: `Bearer ${secret}`,
-    "X-SimHours-Timestamp": timestamp,
-    "X-SimHours-Signature": buildSignature(
+    "webhook-id": webhookId,
+    "webhook-timestamp": timestamp,
+    "webhook-signature": `v1,${buildWebhookSignature(
       secret,
+      webhookId,
       timestamp,
       Buffer.from(body, "utf8"),
-    ),
+    )}`,
   };
 }
 
@@ -57,7 +65,7 @@ async function startTestServer(): Promise<{
     host: "127.0.0.1",
     port: 0,
     mcpPath: "/mcp",
-    registrationSecret: TEST_SECRET,
+    signingSecret: TEST_SECRET,
     maxSignatureAgeSeconds: 300,
   });
 
@@ -78,20 +86,26 @@ async function startTestServer(): Promise<{
 }
 
 /**
- * Fetch wrapper that signs each request body for the MCP client.
+ * Fetch wrapper that signs each request body with Standard Webhooks headers.
  */
 function createSigningFetch(): typeof fetch {
   return async (input, init) => {
     const request = new Request(input, init);
     const bodyText = await request.text();
     const timestamp = String(Math.floor(Date.now() / 1000));
+    const webhookId = `wh-client-${++webhookCounter}`;
     const headers = new Headers(request.headers);
 
-    headers.set("Authorization", `Bearer ${TEST_SECRET}`);
-    headers.set("X-SimHours-Timestamp", timestamp);
+    headers.set("webhook-id", webhookId);
+    headers.set("webhook-timestamp", timestamp);
     headers.set(
-      "X-SimHours-Signature",
-      buildSignature(TEST_SECRET, timestamp, Buffer.from(bodyText, "utf8")),
+      "webhook-signature",
+      `v1,${buildWebhookSignature(
+        TEST_SECRET,
+        webhookId,
+        timestamp,
+        Buffer.from(bodyText, "utf8"),
+      )}`,
     );
 
     const fetchInit: RequestInit = {
@@ -137,10 +151,7 @@ test("describe returns the Factory contract v1 fields through an MCP client", as
     await client.connect(transport);
 
     const listed = await client.listTools();
-    assert.deepEqual(
-      listed.tools.map((tool) => tool.name),
-      ["describe"],
-    );
+    assert.ok(listed.tools.some((tool) => tool.name === "describe"));
 
     const result = await client.callTool({ name: "describe", arguments: {} });
     const firstContent = result.content[0];
@@ -173,64 +184,68 @@ test("describe returns the Factory contract v1 fields through an MCP client", as
   }
 });
 
-test("missing authorization is rejected", async () => {
+test("missing webhook-id is rejected", async () => {
   const app = await startTestServer();
   const body = validBody();
 
   try {
     const headers = signedHeaders(body);
-    delete headers.Authorization;
+    delete headers["webhook-id"];
 
     const response = await fetch(`${app.baseUrl}/mcp`, {
       method: "POST",
       headers,
       body,
     });
-    const payload = await response.json();
 
     assert.equal(response.status, 401);
-    assert.deepEqual(payload, { error: "missing_authorization" });
+    assert.deepEqual(await response.json(), { error: "missing_webhook_id" });
   } finally {
     await app.close();
   }
 });
 
-test("invalid bearer token is rejected", async () => {
-  const app = await startTestServer();
-  const body = validBody();
-
-  try {
-    const response = await fetch(`${app.baseUrl}/mcp`, {
-      method: "POST",
-      headers: signedHeaders(body, { secret: "wrong-secret" }),
-      body,
-    });
-    const payload = await response.json();
-
-    assert.equal(response.status, 401);
-    assert.deepEqual(payload, { error: "invalid_token" });
-  } finally {
-    await app.close();
-  }
-});
-
-test("missing signature is rejected", async () => {
+test("missing webhook-timestamp is rejected", async () => {
   const app = await startTestServer();
   const body = validBody();
 
   try {
     const headers = signedHeaders(body);
-    delete headers["X-SimHours-Signature"];
+    delete headers["webhook-timestamp"];
 
     const response = await fetch(`${app.baseUrl}/mcp`, {
       method: "POST",
       headers,
       body,
     });
-    const payload = await response.json();
 
     assert.equal(response.status, 401);
-    assert.deepEqual(payload, { error: "missing_signature" });
+    assert.deepEqual(await response.json(), {
+      error: "missing_webhook_timestamp",
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+test("missing webhook-signature is rejected", async () => {
+  const app = await startTestServer();
+  const body = validBody();
+
+  try {
+    const headers = signedHeaders(body);
+    delete headers["webhook-signature"];
+
+    const response = await fetch(`${app.baseUrl}/mcp`, {
+      method: "POST",
+      headers,
+      body,
+    });
+
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), {
+      error: "missing_webhook_signature",
+    });
   } finally {
     await app.close();
   }
@@ -241,30 +256,38 @@ test("invalid signature is rejected", async () => {
   const body = validBody();
 
   try {
-    const headers = signedHeaders(body);
-    headers["X-SimHours-Signature"] = "0".repeat(64);
+    const headers = signedHeaders(body, { secret: "wrong-secret" });
 
     const response = await fetch(`${app.baseUrl}/mcp`, {
       method: "POST",
       headers,
       body,
     });
-    const payload = await response.json();
 
     assert.equal(response.status, 401);
-    assert.deepEqual(payload, { error: "invalid_signature" });
+    assert.deepEqual(await response.json(), { error: "invalid_signature" });
 
     // A signature for a different body must also fail.
+    const signed = signedHeaders(body);
     const tamperedBody = body.replace("tools/list", "tools/call");
     const tampered = await fetch(`${app.baseUrl}/mcp`, {
       method: "POST",
-      headers: signedHeaders(body),
+      headers: signed,
       body: tamperedBody,
     });
-    const tamperedPayload = await tampered.json();
 
     assert.equal(tampered.status, 401);
-    assert.deepEqual(tamperedPayload, { error: "invalid_signature" });
+    assert.deepEqual(await tampered.json(), { error: "invalid_signature" });
+
+    // A signature for a different webhook-id must also fail.
+    const wrongId = await fetch(`${app.baseUrl}/mcp`, {
+      method: "POST",
+      headers: { ...signed, "webhook-id": "other-id" },
+      body,
+    });
+
+    assert.equal(wrongId.status, 401);
+    assert.deepEqual(await wrongId.json(), { error: "invalid_signature" });
   } finally {
     await app.close();
   }
@@ -299,17 +322,68 @@ test("expired or stale timestamp is rejected", async () => {
 test("valid authenticated request is accepted", async () => {
   const app = await startTestServer();
   const body = validBody();
+  const webhookId = "wh-valid-1";
+  const headers = signedHeaders(body, { webhookId });
 
   try {
     const response = await fetch(`${app.baseUrl}/mcp`, {
       method: "POST",
-      headers: signedHeaders(body),
+      headers,
       body,
     });
 
     assert.equal(response.status, 200);
     const text = await response.text();
     assert.ok(text.includes("describe"));
+
+    // A retry with the same webhook-id is accepted and changes nothing.
+    const retry = await fetch(`${app.baseUrl}/mcp`, {
+      method: "POST",
+      headers,
+      body,
+    });
+
+    assert.equal(retry.status, 200);
+  } finally {
+    await app.close();
+  }
+});
+
+test("malformed signature header is rejected", async () => {
+  const app = await startTestServer();
+  const body = validBody();
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const webhookId = `wh-malformed-${++webhookCounter}`;
+  const validSignature = buildWebhookSignature(
+    TEST_SECRET,
+    webhookId,
+    String(nowSeconds),
+    Buffer.from(body, "utf8"),
+  );
+  const malformedValues = [
+    "not-a-signature",
+    `v1,short`,
+    `v2,${validSignature}`,
+    "v1,",
+    ",,",
+    validSignature,
+  ];
+
+  try {
+    for (const value of malformedValues) {
+      const headers = signedHeaders(body, { webhookId, timestamp: nowSeconds });
+      headers["webhook-signature"] = value;
+
+      const response = await fetch(`${app.baseUrl}/mcp`, {
+        method: "POST",
+        headers,
+        body,
+      });
+      const payload = await response.json();
+
+      assert.equal(response.status, 401, `value: ${value}`);
+      assert.deepEqual(payload, { error: "invalid_signature" });
+    }
   } finally {
     await app.close();
   }
@@ -358,14 +432,35 @@ test("invalid requests fail safely without internal details", async () => {
 
 test("configuration rejects an invalid port", () => {
   assert.throws(
-    () => readConfig({ PORT: "not-a-port", REGISTRATION_SECRET: TEST_SECRET }),
+    () =>
+      readConfig({ PORT: "not-a-port", REGISTRATION_SECRET: TEST_SECRET }),
     /PORT must be an integer/,
   );
 });
 
-test("configuration requires a registration secret", () => {
+test("configuration requires a signing secret", () => {
   assert.throws(
     () => readConfig({ PORT: "3000" }),
     /REGISTRATION_SECRET must be set/,
+  );
+});
+
+test("configuration rejects an invalid whsec secret", () => {
+  assert.throws(
+    () =>
+      readConfig({ PORT: "3000", REGISTRATION_SECRET: "whsec_!!!!" }),
+    /invalid whsec_ value/,
+  );
+});
+
+test("configuration rejects a signature age above 5 minutes", () => {
+  assert.throws(
+    () =>
+      readConfig({
+        PORT: "3000",
+        REGISTRATION_SECRET: TEST_SECRET,
+        SIGNATURE_MAX_AGE_SECONDS: "301",
+      }),
+    /SIGNATURE_MAX_AGE_SECONDS/,
   );
 });

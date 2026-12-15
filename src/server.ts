@@ -1,19 +1,23 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { checkBearerToken, checkSignature } from "./auth.js";
+import { checkWebhookSignature, decodeSigningSecret } from "./auth.js";
 import { HARNESS_NAME, HARNESS_VERSION } from "./contract/tools.js";
+import { OrderManager } from "./core/order-manager.js";
 import { createHarnessMcpServer } from "./services/mcp-server.js";
 
 export type ServerConfig = {
   host: string;
   port: number;
   mcpPath: string;
-  registrationSecret: string;
+  signingSecret: string;
   maxSignatureAgeSeconds: number;
+  ordersDir?: string;
+  orderManager?: OrderManager;
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_MAX_SIGNATURE_AGE_SECONDS = 300;
+const DEFAULT_ORDERS_DIR = "data/orders";
 
 class HttpError extends Error {
   status: number;
@@ -79,8 +83,9 @@ async function handleMcpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   parsedBody: unknown,
+  orderManager: OrderManager,
 ): Promise<void> {
-  const server = createHarnessMcpServer();
+  const server = createHarnessMcpServer(orderManager);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
   });
@@ -98,6 +103,7 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   config: ServerConfig,
+  orderManager: OrderManager,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const pathname = url.pathname;
@@ -131,23 +137,9 @@ async function handleRequest(
       );
     }
 
-    const bearerFailure = checkBearerToken(
-      req.headers,
-      config.registrationSecret,
-    );
-
-    if (bearerFailure) {
-      throw new HttpError(
-        bearerFailure.status,
-        bearerFailure.code,
-        "Authentication failed.",
-        bearerFailure.header ? `Bearer` : undefined,
-      );
-    }
-
     const rawBody = await readRawBody(req);
-    const signatureFailure = checkSignature(req.headers, rawBody, {
-      registrationSecret: config.registrationSecret,
+    const signatureFailure = checkWebhookSignature(req.headers, rawBody, {
+      signingSecret: config.signingSecret,
       maxSignatureAgeSeconds: config.maxSignatureAgeSeconds,
     });
 
@@ -160,7 +152,7 @@ async function handleRequest(
     }
 
     const parsedBody = parseJsonBody(rawBody);
-    await handleMcpRequest(req, res, parsedBody);
+    await handleMcpRequest(req, res, parsedBody, orderManager);
     return;
   }
 
@@ -168,8 +160,12 @@ async function handleRequest(
 }
 
 export function createHttpServer(config: ServerConfig): http.Server {
+  const orderManager =
+    config.orderManager ??
+    new OrderManager({ storageDir: config.ordersDir ?? DEFAULT_ORDERS_DIR });
+
   return http.createServer((req, res) => {
-    handleRequest(req, res, config).catch((error: unknown) => {
+    handleRequest(req, res, config, orderManager).catch((error: unknown) => {
       if (res.headersSent) {
         res.end();
         return;
@@ -221,11 +217,14 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("MCP_PATH must start with '/'.");
   }
 
-  const registrationSecret = env.REGISTRATION_SECRET?.trim() ?? "";
+  // Sim Hours shows this secret once as whsec_... at registration.
+  const signingSecret = env.REGISTRATION_SECRET?.trim() ?? "";
 
-  if (registrationSecret.length === 0) {
+  if (signingSecret.length === 0) {
     throw new Error("REGISTRATION_SECRET must be set.");
   }
+
+  decodeSigningSecret(signingSecret);
 
   const ageText =
     env.SIGNATURE_MAX_AGE_SECONDS?.trim() ||
@@ -234,18 +233,22 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   if (
     !Number.isInteger(maxSignatureAgeSeconds) ||
-    maxSignatureAgeSeconds <= 0
+    maxSignatureAgeSeconds <= 0 ||
+    maxSignatureAgeSeconds > 300
   ) {
     throw new Error(
-      "SIGNATURE_MAX_AGE_SECONDS must be a positive integer.",
+      "SIGNATURE_MAX_AGE_SECONDS must be an integer from 1 to 300.",
     );
   }
+
+  const ordersDir = env.ORDERS_DIR?.trim() || DEFAULT_ORDERS_DIR;
 
   return {
     host,
     port,
     mcpPath,
-    registrationSecret,
+    signingSecret,
     maxSignatureAgeSeconds,
+    ordersDir,
   };
 }

@@ -1,17 +1,19 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 
-export const TIMESTAMP_HEADER = "x-simhours-timestamp";
-export const SIGNATURE_HEADER = "x-simhours-signature";
+// Standard Webhooks header names. Sim Hours signs every call with these.
+export const WEBHOOK_ID_HEADER = "webhook-id";
+export const WEBHOOK_TIMESTAMP_HEADER = "webhook-timestamp";
+export const WEBHOOK_SIGNATURE_HEADER = "webhook-signature";
 
 export type AuthFailure = {
   status: number;
   code: string;
-  header?: string;
 };
 
 export type AuthConfig = {
-  registrationSecret: string;
+  // The whsec_... signing secret that Sim Hours shows once.
+  signingSecret: string;
   maxSignatureAgeSeconds: number;
 };
 
@@ -28,71 +30,119 @@ function headerValue(
   return value;
 }
 
-function timingSafeEquals(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left, "utf8");
-  const rightBuffer = Buffer.from(right, "utf8");
-
-  if (leftBuffer.length !== rightBuffer.length) {
-    return false;
+/**
+ * Standard Webhooks secrets start with "whsec_" and hold base64 data.
+ * The HMAC key is the decoded bytes. A secret without the prefix is used
+ * as raw UTF-8 text, which keeps local tests and development simple.
+ */
+export function decodeSigningSecret(secret: string): Buffer {
+  if (!secret.startsWith("whsec_")) {
+    return Buffer.from(secret, "utf8");
   }
 
-  return timingSafeEqual(leftBuffer, rightBuffer);
+  const encoded = secret.slice("whsec_".length);
+
+  if (encoded.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+    throw new Error("Signing secret has an invalid whsec_ value.");
+  }
+
+  const key = Buffer.from(encoded, "base64");
+
+  if (key.length === 0) {
+    throw new Error("Signing secret has an invalid whsec_ value.");
+  }
+
+  return key;
 }
 
 /**
- * Check the Authorization header against the registration secret.
+ * Build the Standard Webhooks v1 signature value (base64, no "v1," prefix).
+ * Signed content: "<webhook-id>.<webhook-timestamp>.<raw body>".
  */
-export function checkBearerToken(
-  headers: IncomingHttpHeaders,
-  registrationSecret: string,
-): AuthFailure | null {
-  const authorization = headerValue(headers, "authorization");
-
-  if (!authorization) {
-    return { status: 401, code: "missing_authorization", header: "Bearer" };
-  }
-
-  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
-
-  if (!match) {
-    return { status: 401, code: "invalid_authorization", header: "Bearer" };
-  }
-
-  const token = match[1].trim();
-
-  if (!timingSafeEquals(token, registrationSecret)) {
-    return { status: 401, code: "invalid_token", header: "Bearer" };
-  }
-
-  return null;
-}
-
-export function buildSignature(
+export function buildWebhookSignature(
   secret: string,
+  webhookId: string,
   timestamp: string,
   rawBody: Buffer,
 ): string {
-  return createHmac("sha256", secret)
-    .update(`${timestamp}.`)
-    .update(rawBody)
-    .digest("hex");
+  const key = decodeSigningSecret(secret);
+  const signedContent = Buffer.concat([
+    Buffer.from(`${webhookId}.${timestamp}.`, "utf8"),
+    rawBody,
+  ]);
+
+  return createHmac("sha256", key).update(signedContent).digest("base64");
+}
+
+function parseSignatureCandidates(header: string): Buffer[] {
+  const candidates: Buffer[] = [];
+
+  for (const rawToken of header.trim().split(/\s+/)) {
+    if (rawToken.length === 0) {
+      continue;
+    }
+
+    const separator = rawToken.indexOf(",");
+
+    if (separator <= 0) {
+      continue;
+    }
+
+    const version = rawToken.slice(0, separator).trim();
+    const value = rawToken.slice(separator + 1).trim();
+
+    if (version !== "v1" || value.length === 0) {
+      continue;
+    }
+
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+      continue;
+    }
+
+    const buffer = Buffer.from(value, "base64");
+
+    if (buffer.length === 32) {
+      candidates.push(buffer);
+    }
+  }
+
+  return candidates;
 }
 
 /**
- * Check the timestamp freshness and the HMAC-SHA256 request signature.
+ * Verify the Standard Webhooks headers and the request signature.
  *
- * The signed message is "<timestamp>.<raw request body>".
+ * Headers:
+ *   webhook-id: unique id for this call (used for deduplication)
+ *   webhook-timestamp: unix seconds
+ *   webhook-signature: "v1,<base64 HMAC-SHA256>"
+ *
+ * The signed content is "<webhook-id>.<webhook-timestamp>.<raw body>".
+ * Timestamps more than the allowed age from now are rejected.
  */
-export function checkSignature(
+export function checkWebhookSignature(
   headers: IncomingHttpHeaders,
   rawBody: Buffer,
   config: AuthConfig,
   nowMs: number = Date.now(),
 ): AuthFailure | null {
-  const timestamp = headerValue(headers, TIMESTAMP_HEADER)?.trim();
+  const webhookId = headerValue(headers, WEBHOOK_ID_HEADER)?.trim();
+  const timestamp = headerValue(headers, WEBHOOK_TIMESTAMP_HEADER)?.trim();
+  const signatureHeader = headerValue(
+    headers,
+    WEBHOOK_SIGNATURE_HEADER,
+  )?.trim();
+
+  if (!webhookId) {
+    return { status: 401, code: "missing_webhook_id" };
+  }
 
   if (!timestamp) {
-    return { status: 401, code: "missing_timestamp" };
+    return { status: 401, code: "missing_webhook_timestamp" };
+  }
+
+  if (!signatureHeader) {
+    return { status: 401, code: "missing_webhook_signature" };
   }
 
   if (!/^\d+$/.test(timestamp)) {
@@ -100,37 +150,40 @@ export function checkSignature(
   }
 
   const timestampSeconds = Number(timestamp);
+
+  if (!Number.isSafeInteger(timestampSeconds)) {
+    return { status: 401, code: "invalid_timestamp" };
+  }
+
   const nowSeconds = Math.floor(nowMs / 1000);
 
-  if (
-    !Number.isSafeInteger(timestampSeconds) ||
-    Math.abs(nowSeconds - timestampSeconds) > config.maxSignatureAgeSeconds
-  ) {
+  if (Math.abs(nowSeconds - timestampSeconds) > config.maxSignatureAgeSeconds) {
     return { status: 401, code: "stale_timestamp" };
   }
 
-  const provided = headerValue(headers, SIGNATURE_HEADER)?.trim();
+  const candidates = parseSignatureCandidates(signatureHeader);
 
-  if (!provided) {
-    return { status: 401, code: "missing_signature" };
-  }
-
-  const signature = provided.toLowerCase().startsWith("sha256=")
-    ? provided.slice("sha256=".length)
-    : provided;
-
-  if (!/^[0-9a-f]{64}$/i.test(signature)) {
+  if (candidates.length === 0) {
     return { status: 401, code: "invalid_signature" };
   }
 
-  const expected = buildSignature(config.registrationSecret, timestamp, rawBody);
-  const providedBuffer = Buffer.from(signature, "hex");
-  const expectedBuffer = Buffer.from(expected, "hex");
+  const expected = Buffer.from(
+    buildWebhookSignature(
+      config.signingSecret,
+      webhookId,
+      timestamp,
+      rawBody,
+    ),
+    "base64",
+  );
 
-  if (
-    providedBuffer.length !== expectedBuffer.length ||
-    !timingSafeEqual(providedBuffer, expectedBuffer)
-  ) {
+  const matched = candidates.some(
+    (candidate) =>
+      candidate.length === expected.length &&
+      timingSafeEqual(candidate, expected),
+  );
+
+  if (!matched) {
     return { status: 401, code: "invalid_signature" };
   }
 
