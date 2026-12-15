@@ -102,6 +102,18 @@ function captureResponse(res: ServerResponse): ResponseCapture {
   const chunks: Buffer[] = [];
   const originalWrite = res.write;
   const originalEnd = res.end;
+  let ending = false;
+  let capturedContentType: string | undefined;
+
+  const rememberContentType = (): void => {
+    if (capturedContentType !== undefined) {
+      return;
+    }
+    const value = res.getHeader("content-type");
+    if (typeof value === "string") {
+      capturedContentType = value;
+    }
+  };
 
   const collect = (chunk: unknown, encoding?: unknown): void => {
     if (typeof chunk === "string") {
@@ -122,11 +134,17 @@ function captureResponse(res: ServerResponse): ResponseCapture {
   };
 
   res.write = function (this: ServerResponse, ...args: unknown[]) {
-    collect(args[0], args[1]);
+    // Node may call write from inside end(). Do not record the same bytes twice.
+    rememberContentType();
+    if (!ending) {
+      collect(args[0], args[1]);
+    }
     return (originalWrite as (...inner: unknown[]) => boolean).apply(this, args);
   } as ServerResponse["write"];
 
   res.end = function (this: ServerResponse, ...args: unknown[]) {
+    ending = true;
+    rememberContentType();
     if (typeof args[0] !== "function") {
       collect(args[0], args[1]);
     }
@@ -145,7 +163,7 @@ function captureResponse(res: ServerResponse): ResponseCapture {
       }
 
       done = true;
-      const contentType = res.getHeader("content-type");
+      const contentType = capturedContentType ?? res.getHeader("content-type");
       const headers: Record<string, string> = {};
 
       if (typeof contentType === "string") {
@@ -183,7 +201,10 @@ function sendCachedResponse(
   const headers: Record<string, string> = { ...cached.headers };
 
   if (!headers["content-type"]) {
-    headers["content-type"] = "application/json; charset=utf-8";
+    const start = body.subarray(0, 32).toString("utf8");
+    headers["content-type"] = /^(event:|data:)/.test(start)
+      ? "text/event-stream"
+      : "application/json; charset=utf-8";
   }
 
   headers["content-length"] = String(body.length);

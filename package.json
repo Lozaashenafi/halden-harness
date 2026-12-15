@@ -7,6 +7,8 @@
     "test": "tsx --test tests/*.test.ts",
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
+    "sim:start": "tsx simulator/start.ts",
+    "test:simulation": "tsx simulator/run-scenarios.ts",
     "build": "tsc"
   },
   "keywords": [],
