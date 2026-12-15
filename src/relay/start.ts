@@ -15,6 +15,9 @@ async function main(): Promise<void> {
   console.warn(
     "Production workflow is not implemented: orders use the default no-op processor and deliveries have no live app handler. Simulator adapters are not used.",
   );
+  console.log(
+    "Keep this process running and polling while you click Check health / Check contract in Sim Hours.",
+  );
 
   const storageDir = process.env.ORDERS_DIR?.trim() || "data/orders";
   const orderManager = new OrderManager({ storageDir });

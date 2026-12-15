@@ -119,6 +119,18 @@ export class RelayWorker {
     }
 
     if (item.kind === "health") {
+      // Sim Hours health items carry the tool to run (usually describe).
+      if (item.tool) {
+        try {
+          return await executeRelayHarnessTool(
+            item.tool,
+            item.args !== undefined ? item.args : item.request,
+            this.context,
+          );
+        } catch {
+          return this.context.describe ? this.context.describe() : { status: "ok" };
+        }
+      }
       try {
         return this.context.describe ? this.context.describe() : { status: "ok" };
       } catch {
@@ -158,6 +170,11 @@ export class RelayWorker {
 
   async processItem(itemInput: unknown): Promise<RelayItem> {
     const item = parseRelayItem(itemInput);
+    console.log(
+      `[relay] item ${item.message_id} kind=${item.kind}` +
+        (item.tool ? ` tool=${item.tool}` : ""),
+    );
+    console.log(`[relay] full item: ${JSON.stringify(itemInput)}`);
 
     if (this.processed.has(item.message_id)) {
       const cached = this.replies.get(item.message_id);
@@ -176,8 +193,12 @@ export class RelayWorker {
       return item;
     }
 
-    // Deadline check before ack? Ack first to claim.
-    await this.client.ack(item.message_id);
+    // Claim the item so it is not re-offered before its deadline.
+    try {
+      await this.client.ack(item.message_id);
+    } catch (error) {
+      if (this.options.onError) this.options.onError(error);
+    }
 
     if (isRelayItemExpired(item)) {
       const error = { code: "deadline_exceeded", message: "Relay item deadline exceeded." };
