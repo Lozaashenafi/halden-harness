@@ -1,5 +1,6 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { checkBearerToken, checkSignature } from "./auth.js";
 import { HARNESS_NAME, HARNESS_VERSION } from "./contract/tools.js";
 import { createHarnessMcpServer } from "./services/mcp-server.js";
 
@@ -7,18 +8,23 @@ export type ServerConfig = {
   host: string;
   port: number;
   mcpPath: string;
+  registrationSecret: string;
+  maxSignatureAgeSeconds: number;
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
+const DEFAULT_MAX_SIGNATURE_AGE_SECONDS = 300;
 
 class HttpError extends Error {
   status: number;
   code: string;
+  header?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, header?: string) {
     super(message);
     this.status = status;
     this.code = code;
+    this.header = header;
   }
 }
 
@@ -37,7 +43,7 @@ function sendJson(
   res.end(text);
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readRawBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
 
@@ -52,14 +58,18 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
     chunks.push(buffer);
   }
 
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return Buffer.concat(chunks);
+}
 
-  if (raw.length === 0) {
+function parseJsonBody(rawBody: Buffer): unknown {
+  const text = rawBody.toString("utf8");
+
+  if (text.trim().length === 0) {
     throw new HttpError(400, "invalid_json", "Request body must be valid JSON.");
   }
 
   try {
-    return JSON.parse(raw) as unknown;
+    return JSON.parse(text) as unknown;
   } catch {
     throw new HttpError(400, "invalid_json", "Request body must be valid JSON.");
   }
@@ -121,7 +131,35 @@ async function handleRequest(
       );
     }
 
-    const parsedBody = await readJsonBody(req);
+    const bearerFailure = checkBearerToken(
+      req.headers,
+      config.registrationSecret,
+    );
+
+    if (bearerFailure) {
+      throw new HttpError(
+        bearerFailure.status,
+        bearerFailure.code,
+        "Authentication failed.",
+        bearerFailure.header ? `Bearer` : undefined,
+      );
+    }
+
+    const rawBody = await readRawBody(req);
+    const signatureFailure = checkSignature(req.headers, rawBody, {
+      registrationSecret: config.registrationSecret,
+      maxSignatureAgeSeconds: config.maxSignatureAgeSeconds,
+    });
+
+    if (signatureFailure) {
+      throw new HttpError(
+        signatureFailure.status,
+        signatureFailure.code,
+        "Authentication failed.",
+      );
+    }
+
+    const parsedBody = parseJsonBody(rawBody);
     await handleMcpRequest(req, res, parsedBody);
     return;
   }
@@ -149,14 +187,19 @@ export function createHttpServer(config: ServerConfig): http.Server {
           return;
         }
 
-        sendJson(res, error.status, { error: error.code });
+        sendJson(
+          res,
+          error.status,
+          { error: error.code },
+          error.header ? { "WWW-Authenticate": error.header } : {},
+        );
         return;
       }
 
-      // Log only the message. Do not send internal details to the client.
+      // Log only the error class name. Do not log headers, bodies, or secrets.
       console.error(
         "Request failed:",
-        error instanceof Error ? error.message : "unknown error",
+        error instanceof Error ? error.name : "unknown error",
       );
       sendJson(res, 500, { error: "Internal server error" });
     });
@@ -178,5 +221,31 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("MCP_PATH must start with '/'.");
   }
 
-  return { host, port, mcpPath };
+  const registrationSecret = env.REGISTRATION_SECRET?.trim() ?? "";
+
+  if (registrationSecret.length === 0) {
+    throw new Error("REGISTRATION_SECRET must be set.");
+  }
+
+  const ageText =
+    env.SIGNATURE_MAX_AGE_SECONDS?.trim() ||
+    String(DEFAULT_MAX_SIGNATURE_AGE_SECONDS);
+  const maxSignatureAgeSeconds = Number(ageText);
+
+  if (
+    !Number.isInteger(maxSignatureAgeSeconds) ||
+    maxSignatureAgeSeconds <= 0
+  ) {
+    throw new Error(
+      "SIGNATURE_MAX_AGE_SECONDS must be a positive integer.",
+    );
+  }
+
+  return {
+    host,
+    port,
+    mcpPath,
+    registrationSecret,
+    maxSignatureAgeSeconds,
+  };
 }
