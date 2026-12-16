@@ -328,17 +328,8 @@ test("order_status returns a safe error for an unknown order ID", async () => {
   const client = await connectClient(app.baseUrl);
 
   try {
-    const result = await client.callTool({
-      name: "order_status",
-      arguments: { order_id: "missing-order" },
-    });
-
-    assert.equal(result.isError, true);
-    const first = result.content[0];
-    assert.equal(first?.type, "text");
-    if (first?.type === "text") {
-      assert.deepEqual(JSON.parse(first.text), { error: "order_not_found" });
-    }
+    const status = await callOrderStatus(client, "missing-order");
+    assert.deepEqual(status, { state: "failed", note: "Order not found." });
   } finally {
     await client.close();
     await app.close();

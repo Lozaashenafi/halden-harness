@@ -9,6 +9,11 @@ export type RelayHandlerContext = {
   orderManager: any;
   deliveryManager: any;
   describe?: () => unknown;
+  handleWebhook?: (event: {
+    webhookId?: string;
+    type?: string;
+    data?: unknown;
+  }) => Promise<unknown>;
 };
 
 export async function executeRelayHarnessTool(
@@ -33,7 +38,7 @@ export async function executeRelayHarnessTool(
       const input = orderStatusInputSchema.parse(args ?? {});
       const status = context.orderManager.getOrderStatus(input.order_id);
       if (!status) {
-        return { error: "order_not_found" };
+        return { state: "failed", note: "Order not found." };
       }
       return status;
     }

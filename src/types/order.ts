@@ -4,9 +4,9 @@ export type WorldContext = {
   mcp_url: string;
   factory_token: string;
   app_token: string;
-  webhook_secret: string;
-  inbound_url: string;
-  inbound_secret: string;
+  webhook_secret?: string;
+  inbound_url?: string;
+  inbound_secret?: string;
   expires_at: string;
 };
 

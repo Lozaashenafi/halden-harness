@@ -53,7 +53,7 @@ function normalizeContext(options: WorkerOptions): RelayHandlerContext {
   return {
     orderManager,
     deliveryManager,
-          describe: () => describeHarness(),
+    describe: () => describeHarness(),
   };
 }
 
@@ -64,6 +64,7 @@ export class RelayWorker {
   private readonly client: RelayMcpClient;
   private running = false;
   private abortController: AbortController | null = null;
+  private currentPoll: Promise<RelayItem | null> | null = null;
   private readonly processed = new Set<string>();
   private readonly replies = new Map<string, unknown>();
   private retryCount = 0;
@@ -102,6 +103,14 @@ export class RelayWorker {
 
   async close(): Promise<void> {
     this.stop();
+    if (this.currentPoll) {
+      try {
+        await this.currentPoll;
+      } catch {
+        // Ignore errors from an in-flight poll during shutdown.
+      }
+      this.currentPoll = null;
+    }
     await this.client.close();
   }
 
@@ -115,6 +124,13 @@ export class RelayWorker {
     const now = Date.now();
 
     if (item.kind === "webhook") {
+      if (this.context.handleWebhook) {
+        return this.context.handleWebhook({
+          webhookId: item.webhook_id ?? item.message_id,
+          type: item.type,
+          data: item.data,
+        });
+      }
       return {};
     }
 
@@ -174,20 +190,30 @@ export class RelayWorker {
       `[relay] item ${item.message_id} kind=${item.kind}` +
         (item.tool ? ` tool=${item.tool}` : ""),
     );
-    console.log(`[relay] full item: ${JSON.stringify(itemInput)}`);
 
+    // Duplicate message: replay the cached reply without new side effects.
     if (this.processed.has(item.message_id)) {
       const cached = this.replies.get(item.message_id);
       try {
         await this.client.ack(item.message_id);
-      } catch {
-        // Ignore ack failures for already processed items.
+        console.log(`[relay] ack ok ${item.message_id} (duplicate)`);
+      } catch (error) {
+        console.error(
+          `[relay] ack failed ${item.message_id} (duplicate):`,
+          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        );
+        if (this.options.onError) this.options.onError(error);
       }
       if (cached !== undefined) {
         try {
           await this.client.reply(item.message_id, cached);
-        } catch {
-          // Ignore reply failures for duplicates.
+          console.log(`[relay] reply ok ${item.message_id} (duplicate)`);
+        } catch (error) {
+          console.error(
+            `[relay] reply failed ${item.message_id} (duplicate):`,
+            error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+          );
+          if (this.options.onError) this.options.onError(error);
         }
       }
       return item;
@@ -196,33 +222,82 @@ export class RelayWorker {
     // Claim the item so it is not re-offered before its deadline.
     try {
       await this.client.ack(item.message_id);
+      console.log(`[relay] ack ok ${item.message_id}`);
     } catch (error) {
+      console.error(
+        `[relay] ack failed ${item.message_id}:`,
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      );
       if (this.options.onError) this.options.onError(error);
     }
 
     if (isRelayItemExpired(item)) {
       const error = { code: "deadline_exceeded", message: "Relay item deadline exceeded." };
-      await this.client.reply(item.message_id, undefined, error);
-      this.processed.add(item.message_id);
-      this.replies.set(item.message_id, { error });
+      let replied = false;
+      try {
+        await this.client.reply(item.message_id, undefined, error);
+        replied = true;
+        console.log(`[relay] reply ok ${item.message_id} (deadline_exceeded)`);
+      } catch (replyError) {
+        console.error(
+          `[relay] reply failed ${item.message_id} (deadline_exceeded):`,
+          replyError instanceof Error ? `${replyError.name}: ${replyError.message}` : String(replyError),
+        );
+        if (this.options.onError) this.options.onError(replyError);
+      }
+      if (replied) {
+        this.processed.add(item.message_id);
+        this.replies.set(item.message_id, { error });
+      }
       return item;
     }
 
     try {
       const output = await this.handleItem(item);
-      this.replies.set(item.message_id, output);
-      this.processed.add(item.message_id);
-      await this.client.reply(item.message_id, output);
+      let replied = false;
+      try {
+        await this.client.reply(item.message_id, output);
+        replied = true;
+        console.log(`[relay] reply ok ${item.message_id}`);
+      } catch (replyError) {
+        console.error(
+          `[relay] reply failed ${item.message_id}:`,
+          replyError instanceof Error ? `${replyError.name}: ${replyError.message}` : String(replyError),
+        );
+        if (this.options.onError) this.options.onError(replyError);
+      }
+      if (replied) {
+        this.replies.set(item.message_id, output);
+        this.processed.add(item.message_id);
+      }
     } catch (error) {
+      console.error(
+        `[relay] handler failed ${item.message_id}` + (item.tool ? ` tool=${item.tool}` : "") + ":",
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      );
+      if (this.options.onError) this.options.onError(error);
+
       const normalized =
         error instanceof Error
           ? { code: "internal_error", message: error.message }
           : { code: "internal_error", message: String(error) };
 
-      // Preserve tool-level error objects returned as output? If error thrown from validation, reply error.
-      await this.client.reply(item.message_id, undefined, normalized);
-      this.processed.add(item.message_id);
-      this.replies.set(item.message_id, { error: normalized });
+      let replied = false;
+      try {
+        await this.client.reply(item.message_id, undefined, normalized);
+        replied = true;
+        console.log(`[relay] reply ok ${item.message_id} (error)`);
+      } catch (replyError) {
+        console.error(
+          `[relay] reply failed ${item.message_id} (error):`,
+          replyError instanceof Error ? `${replyError.name}: ${replyError.message}` : String(replyError),
+        );
+        if (this.options.onError) this.options.onError(replyError);
+      }
+      if (replied) {
+        this.processed.add(item.message_id);
+        this.replies.set(item.message_id, { error: normalized });
+      }
     }
 
     if (this.options.onItem) this.options.onItem(item);
@@ -230,11 +305,18 @@ export class RelayWorker {
   }
 
   async pollOnce(): Promise<RelayItem | null> {
-    const wait = this.config.waitSeconds ?? this.config.waitS ?? this.config.wait_s ?? 20;
-    const item = await this.client.inboxNext(wait);
-    if (!item) return null;
-    await this.processItem(item);
-    return item;
+    this.currentPoll = (async () => {
+      const wait = this.config.waitSeconds ?? this.config.waitS ?? this.config.wait_s ?? 20;
+      const item = await this.client.inboxNext(wait);
+      if (!item) return null;
+      await this.processItem(item);
+      return item;
+    })();
+    try {
+      return await this.currentPoll;
+    } finally {
+      this.currentPoll = null;
+    }
   }
 
   async runOnce(): Promise<RelayItem | null> {

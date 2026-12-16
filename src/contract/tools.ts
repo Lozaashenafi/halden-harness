@@ -46,9 +46,9 @@ const worldSchema = z
     mcp_url: z.string().trim().min(1).max(2048),
     factory_token: z.string().min(1).max(4096),
     app_token: z.string().min(1).max(4096),
-    webhook_secret: z.string().min(1).max(4096),
-    inbound_url: z.string().trim().min(1).max(2048),
-    inbound_secret: z.string().min(1).max(4096),
+    webhook_secret: z.string().min(1).max(4096).optional(),
+    inbound_url: z.string().trim().min(1).max(2048).optional(),
+    inbound_secret: z.string().min(1).max(4096).optional(),
     expires_at: z.string().trim().min(1).max(256),
   })
   .strict();

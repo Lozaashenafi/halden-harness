@@ -181,6 +181,20 @@ export class OrderManager {
   }
 
   /**
+   * Find the world context that belongs to a live product.
+   * A product can have a new-product order and later change orders, so prefer
+   * the newest live record and otherwise use the newest matching record.
+   */
+  getWorldForProduct(productId: string): OrderInput["world"] | undefined {
+    const matches = Array.from(this.ordersByOrderId.values())
+      .filter((record) => record.product_id === productId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+
+    const chosen = matches.find((record) => record.state === "live") ?? matches[0];
+    return chosen ? structuredClone(chosen.order.world) : undefined;
+  }
+
+  /**
    * Read the current order status from the persisted store.
    * The store is the source of truth, so this reflects the latest
    * saved state even when it was written by another manager.

@@ -319,6 +319,56 @@ test("relay worker replies empty object for webhook items", async () => {
   removeTempDir(dir);
 });
 
+test("relay worker forwards webhook items to the configured handler", async () => {
+  const dir = makeTempDir();
+  const orderManager = new OrderManager({ storageDir: dir, processor: async () => {} });
+  const deliveryManager = new DeliveryManager({ storageDir: dir });
+  const seen: unknown[] = [];
+
+  const relay = new FakeRelayServer();
+  const url = await relay.start();
+
+  const worker = new RelayWorker({
+    relayUrl: url,
+    relayKey: "k",
+    waitSeconds: 0,
+    context: {
+      orderManager,
+      deliveryManager,
+      handleWebhook: async (event: unknown) => {
+        seen.push(event);
+        return { ok: true, processed: true };
+      },
+    },
+  });
+
+  relay.enqueue({
+    message_id: "wh-dispatch-1",
+    kind: "webhook",
+    webhook_id: "wh-event-1",
+    type: "approval.decided",
+    data: { approval_id: "A-1", decision: "approved" },
+  });
+
+  const runPromise = worker.run();
+  await waitForReply(relay, 1);
+  worker.stop();
+  await runPromise.catch(() => {});
+
+  assert.deepEqual(seen, [
+    {
+      webhookId: "wh-event-1",
+      type: "approval.decided",
+      data: { approval_id: "A-1", decision: "approved" },
+    },
+  ]);
+  assert.deepEqual(relay.replied[0].output, { ok: true, processed: true });
+
+  await worker.close();
+  await relay.close();
+  removeTempDir(dir);
+});
+
 test("relay worker replies status and body for probe items", async () => {
   const dir = makeTempDir();
   const orderManager = new OrderManager({ storageDir: dir, processor: async () => {} });
@@ -472,7 +522,10 @@ test("relay worker handles order_not_found error format", async () => {
   worker.stop();
   await runPromise.catch(() => {});
 
-  assert.deepEqual(relay.replied[0].output, { error: "order_not_found" });
+  assert.deepEqual(relay.replied[0].output, {
+    state: "failed",
+    note: "Order not found.",
+  });
 
   await worker.close();
   await relay.close();

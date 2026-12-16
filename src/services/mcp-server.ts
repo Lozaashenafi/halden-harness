@@ -85,11 +85,10 @@ export function createHarnessMcpServer(
 
       if (!status) {
         return {
-          isError: true,
           content: [
             {
               type: "text",
-              text: JSON.stringify({ error: "order_not_found" }),
+              text: JSON.stringify({ state: "failed", note: "Order not found." }),
             },
           ],
         };

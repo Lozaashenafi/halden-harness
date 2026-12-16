@@ -47,4 +47,9 @@ export type RelayHandlerContext = {
   orderManager: any;
   deliveryManager: any;
   describe?: () => unknown;
+  handleWebhook?: (event: {
+    webhookId?: string;
+    type?: string;
+    data?: unknown;
+  }) => Promise<unknown>;
 };

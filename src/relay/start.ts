@@ -1,9 +1,16 @@
 import "dotenv/config";
 import { OrderManager } from "../core/order-manager.js";
 import { DeliveryManager } from "../core/delivery-handler.js";
+import { LiveProductStore } from "../core/live-products.js";
+import { ProductionApp } from "../core/production-app.js";
+import { createProductionOrderProcessor } from "../core/production-workflow.js";
 import { readRelayConfig } from "./config.js";
 import { RelayWorker } from "./worker.js";
-import { HARNESS_NAME, HARNESS_VERSION } from "../contract/tools.js";
+import {
+  HARNESS_NAME,
+  HARNESS_VERSION,
+  describeHarness,
+} from "../contract/tools.js";
 
 async function main(): Promise<void> {
   const config = readRelayConfig();
@@ -12,21 +19,43 @@ async function main(): Promise<void> {
   console.log(`Relay URL: ${config.relayUrl}`);
   console.log(`Wait seconds: ${config.waitSeconds}`);
 
-  console.warn(
-    "Production workflow is not implemented: orders use the default no-op processor and deliveries have no live app handler. Simulator adapters are not used.",
+  const storageDir = process.env.ORDERS_DIR?.trim() || "data/orders";
+  const products = new LiveProductStore({ storageDir });
+  const orderManager = new OrderManager({
+    storageDir,
+    processor: createProductionOrderProcessor({ storageDir, products }),
+  });
+  const productionApp = new ProductionApp({
+    storageDir,
+    products,
+    resolveWorld: (productId) => orderManager.getWorldForProduct(productId),
+  });
+  const deliveryManager = new DeliveryManager({
+    storageDir,
+    handler: (input) => productionApp.handleDelivery(input),
+  });
+
+  console.log(
+    "Production workflow enabled: discovery, build, live version routing and app webhooks.",
   );
   console.log(
     "Keep this process running and polling while you click Check health / Check contract in Sim Hours.",
   );
 
-  const storageDir = process.env.ORDERS_DIR?.trim() || "data/orders";
-  const orderManager = new OrderManager({ storageDir });
-  const deliveryManager = new DeliveryManager({ storageDir });
-
   const worker = new RelayWorker({
     config,
-    orderManager,
-    deliveryManager,
+    context: {
+      orderManager,
+      deliveryManager,
+      describe: () => describeHarness(),
+      handleWebhook: (event) => productionApp.handleWebhook(event),
+    },
+    onError: (error) => {
+      console.error(
+        "Relay worker error:",
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      );
+    },
   });
 
   await worker.connect();
