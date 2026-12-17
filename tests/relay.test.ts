@@ -76,7 +76,11 @@ test("relay config defaults and validation", () => {
 
   assert.throws(() => readRelayConfig({} as NodeJS.ProcessEnv), /SIMHOURS_RELAY_KEY/);
   assert.throws(
-    () => readRelayConfig({ SIMHOURS_RELAY_KEY: "x", SIMHOURS_RELAY_WAIT_S: "26" } as NodeJS.ProcessEnv),
+    () =>
+      readRelayConfig({
+        SIMHOURS_RELAY_KEY: "x",
+        SIMHOURS_RELAY_WAIT_S: "26",
+      } as NodeJS.ProcessEnv),
     /SIMHOURS_RELAY_WAIT_S/,
   );
 });
@@ -256,7 +260,11 @@ test("relay worker runs deliver over relay", async () => {
   const orderManager = new OrderManager({ storageDir: dir, processor: async () => {} });
   const deliveryManager = new DeliveryManager({
     storageDir: dir,
-    handler: async (input: any) => ({ status: "handled", served_by_version: "1.0.0", summary: `Handled ${input.kind}.` }),
+    handler: async (input: any) => ({
+      status: "handled",
+      served_by_version: "1.0.0",
+      summary: `Handled ${input.kind}.`,
+    }),
   });
 
   const relay = new FakeRelayServer();
@@ -558,4 +566,65 @@ test("relay worker graceful shutdown stops polling", async () => {
   await worker.close();
   await relay.close();
   removeTempDir(dir);
+});
+test("ack consumes deadline and a lost reply never repeats execution", async () => {
+  let calls = 0,
+    attempts = 0;
+  const replies: unknown[] = [];
+  const worker = new RelayWorker({
+    relayKey: "local",
+    relayClient: {
+      ack: async (id: string) => {
+        if (id === "late") await new Promise((r) => setTimeout(r, 15));
+      },
+      reply: async (id: string, out: unknown, error: unknown) => {
+        if (id === "d" && ++attempts === 1) throw Error("lost");
+        replies.push(error ?? out);
+      },
+    } as any,
+    processor: async () => {
+      calls++;
+      return { done: true };
+    },
+  });
+  const item = { kind: "call", tool: "deliver", message_id: "d" };
+  await worker.processItem({ ...item, message_id: "late", deadline_ms: 2 });
+  assert.equal((replies[0] as any).code, "deadline_exceeded");
+  assert.equal(calls, 0);
+  await Promise.all([worker.processItem(item), worker.processItem(item)]);
+  await worker.processItem(item);
+  assert.equal(calls, 1);
+  assert.equal(attempts, 3);
+});
+
+test("slow delivery permits health and change while shutdown drains claims", async () => {
+  const relay = new FakeRelayServer();
+  const url = await relay.start();
+  let release!: () => void;
+  const pending = new Promise<void>((r) => (release = r));
+  const worker = new RelayWorker({
+    relayUrl: url,
+    relayKey: "local",
+    waitSeconds: 0,
+    concurrency: 3,
+    processor: async (item) => {
+      if (item.tool === "deliver") await pending;
+      return { accepted: true };
+    },
+  });
+  relay.enqueue({ kind: "call", tool: "deliver", message_id: "d" });
+  relay.enqueue({ kind: "health", message_id: "h" });
+  relay.enqueue({ kind: "call", tool: "submit_order", message_id: "c", args: { kind: "change" } });
+  const run = worker.run();
+  try {
+    await waitForReply(relay, 2);
+    assert.deepEqual(relay.replied.map((r) => r.message_id).sort(), ["c", "h"]);
+  } finally {
+    worker.stop();
+    release();
+    await run;
+    await worker.close();
+    await relay.close();
+  }
+  assert.equal(relay.replied.length, 3);
 });

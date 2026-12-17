@@ -21,8 +21,8 @@ import {
  * runs in stateless mode. The managers are shared by all requests.
  */
 export function createHarnessMcpServer(
-  orderManager: OrderManager,
-  deliveryManager: DeliveryManager,
+  orderManager: Pick<OrderManager,"submitOrder"|"getOrderStatus">,
+  deliveryManager: Pick<DeliveryManager,"deliver">,
 ): McpServer {
   const server = new McpServer({
     name: HARNESS_NAME,

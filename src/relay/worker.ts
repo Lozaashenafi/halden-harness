@@ -1,6 +1,7 @@
+import { operationDeadline } from "../core/world-client.js";
 import { describeHarness } from "../contract/tools.js";
 import { RelayMcpClient } from "./client.js";
-import { parseRelayItem, isRelayItemExpired } from "./items.js";
+import { parseRelayItem, isRelayItemExpired, relayItemDeadlineMs } from "./items.js";
 import { executeRelayHarnessTool, handleRelayCallItem } from "./handlers.js";
 import type { RelayConfig, RelayItem, RelayHandlerContext } from "./types.js";
 import { readRelayConfig } from "./config.js";
@@ -25,6 +26,7 @@ type WorkerOptions = {
   mcpClient?: any;
   relayClient?: RelayMcpClient;
   fetch?: typeof fetch;
+  concurrency?: number;
   maxRetries?: number;
   backoffMs?: number;
   processor?: (item: RelayItem) => Promise<unknown>;
@@ -48,7 +50,9 @@ function normalizeContext(options: WorkerOptions): RelayHandlerContext {
   const orderManager =
     options.orderManager ?? options.managers?.orderManager ?? options.orderManagerFactory?.();
   const deliveryManager =
-    options.deliveryManager ?? options.managers?.deliveryManager ?? options.deliveryManagerFactory?.();
+    options.deliveryManager ??
+    options.managers?.deliveryManager ??
+    options.deliveryManagerFactory?.();
 
   return {
     orderManager,
@@ -65,8 +69,9 @@ export class RelayWorker {
   private running = false;
   private abortController: AbortController | null = null;
   private currentPoll: Promise<RelayItem | null> | null = null;
-  private readonly processed = new Set<string>();
-  private readonly replies = new Map<string, unknown>();
+  private readonly claims = new Map<string, Promise<RelayItem>>();
+  private readonly tasks = new Set<Promise<void>>();
+  private readonly replies = new Map<string, { output?: unknown; error?: unknown }>();
   private retryCount = 0;
 
   constructor(options: WorkerOptions = {}) {
@@ -111,6 +116,7 @@ export class RelayWorker {
       }
       this.currentPoll = null;
     }
+    await Promise.allSettled([...this.tasks, ...this.claims.values()]);
     await this.client.close();
   }
 
@@ -129,6 +135,7 @@ export class RelayWorker {
           webhookId: item.webhook_id ?? item.message_id,
           type: item.type,
           data: item.data,
+          ...(item.run_id ? { runId: item.run_id } : {}),
         });
       }
       return {};
@@ -136,7 +143,7 @@ export class RelayWorker {
 
     if (item.kind === "health") {
       // Sim Hours health items carry the tool to run (usually describe).
-      if (item.tool) {
+      if (item.tool === "describe") {
         try {
           return await executeRelayHarnessTool(
             item.tool,
@@ -186,125 +193,63 @@ export class RelayWorker {
 
   async processItem(itemInput: unknown): Promise<RelayItem> {
     const item = parseRelayItem(itemInput);
-    // Check the request deadline when it reaches the worker. Acknowledge is
-    // another relay round trip; checking only after ack can turn a timely
-    // health/describe request into a local deadline error on a slow relay.
-    const expiredOnReceipt = isRelayItemExpired(item);
-    console.log(
-      `[relay] item ${item.message_id} kind=${item.kind}` +
-        (item.tool ? ` tool=${item.tool}` : ""),
-    );
+    const received = Date.now();
+    const deadline =
+      relayItemDeadlineMs(item, received) ??
+      received +
+        (item.kind === "health" || item.tool === "order_status"
+          ? 5000
+          : item.tool === "deliver"
+            ? 120000
+            : 10000);
+    const run =
+      item.run_id ??
+      (item.tool === "submit_order"
+        ? ((item.args ?? item.request) as { run_id?: string })?.run_id
+        : this.context.active?.()?.b.run);
+    const key = JSON.stringify([run, item.message_id]);
+    const existing = this.claims.get(key);
+    if (existing) return existing;
+    const task = this.claim(item, key, deadline, run).finally(() => this.claims.delete(key));
+    this.claims.set(key, task);
+    return task;
+  }
 
-    // Duplicate message: replay the cached reply without new side effects.
-    if (this.processed.has(item.message_id)) {
-      const cached = this.replies.get(item.message_id);
-      try {
-        await this.client.ack(item.message_id);
-        console.log(`[relay] ack ok ${item.message_id} (duplicate)`);
-      } catch (error) {
-        console.error(
-          `[relay] ack failed ${item.message_id} (duplicate):`,
-          error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        );
-        if (this.options.onError) this.options.onError(error);
-      }
-      if (cached !== undefined) {
+  private async claim(item: RelayItem, key: string, deadline: number, receivedRun?: string) {
+    // Unknown ack outcome: leave execution to redelivery.
+    await this.client.ack(item.message_id);
+    let answer = this.replies.get(key);
+    if (!answer) {
+      const active = this.context.active?.()?.b.run;
+      const submitted = ((item.args ?? item.request) as { run_id?: string } | undefined)?.run_id;
+      if (Date.now() >= deadline) {
+        answer = { error: { code: "deadline_exceeded", message: "Relay item deadline exceeded." } };
+      } else if (
+        (item.tool !== "submit_order" && this.context.active && receivedRun !== active) ||
+        (item.run_id &&
+          ((item.tool === "submit_order" && submitted !== item.run_id) ||
+            (item.tool !== "submit_order" && active && active !== item.run_id)))
+      ) {
+        answer = { error: { code: "run_mismatch", message: "Inactive run" } };
+      } else {
         try {
-          await this.client.reply(item.message_id, cached);
-          console.log(`[relay] reply ok ${item.message_id} (duplicate)`);
+          answer = { output: await operationDeadline.run(deadline, () => this.handleItem(item)) };
         } catch (error) {
-          console.error(
-            `[relay] reply failed ${item.message_id} (duplicate):`,
-            error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-          );
-          if (this.options.onError) this.options.onError(error);
+          this.options.onError?.(error);
+          answer = { error: { code: "internal_error", message: "Unable to process relay item" } };
         }
       }
-      return item;
+      this.replies.set(key, answer);
     }
-
-    // Claim the item so it is not re-offered before its deadline.
-    try {
-      await this.client.ack(item.message_id);
-      console.log(`[relay] ack ok ${item.message_id}`);
-    } catch (error) {
-      console.error(
-        `[relay] ack failed ${item.message_id}:`,
-        error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-      );
-      if (this.options.onError) this.options.onError(error);
-    }
-
-    if (expiredOnReceipt) {
-      const error = { code: "deadline_exceeded", message: "Relay item deadline exceeded." };
-      let replied = false;
+    for (let i = 0; ; i++) {
       try {
-        await this.client.reply(item.message_id, undefined, error);
-        replied = true;
-        console.log(`[relay] reply ok ${item.message_id} (deadline_exceeded)`);
-      } catch (replyError) {
-        console.error(
-          `[relay] reply failed ${item.message_id} (deadline_exceeded):`,
-          replyError instanceof Error ? `${replyError.name}: ${replyError.message}` : String(replyError),
-        );
-        if (this.options.onError) this.options.onError(replyError);
-      }
-      if (replied) {
-        this.processed.add(item.message_id);
-        this.replies.set(item.message_id, { error });
-      }
-      return item;
-    }
-
-    try {
-      const output = await this.handleItem(item);
-      let replied = false;
-      try {
-        await this.client.reply(item.message_id, output);
-        replied = true;
-        console.log(`[relay] reply ok ${item.message_id}`);
-      } catch (replyError) {
-        console.error(
-          `[relay] reply failed ${item.message_id}:`,
-          replyError instanceof Error ? `${replyError.name}: ${replyError.message}` : String(replyError),
-        );
-        if (this.options.onError) this.options.onError(replyError);
-      }
-      if (replied) {
-        this.replies.set(item.message_id, output);
-        this.processed.add(item.message_id);
-      }
-    } catch (error) {
-      console.error(
-        `[relay] handler failed ${item.message_id}` + (item.tool ? ` tool=${item.tool}` : "") + ":",
-        error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-      );
-      if (this.options.onError) this.options.onError(error);
-
-      const normalized =
-        error instanceof Error
-          ? { code: "internal_error", message: error.message }
-          : { code: "internal_error", message: String(error) };
-
-      let replied = false;
-      try {
-        await this.client.reply(item.message_id, undefined, normalized);
-        replied = true;
-        console.log(`[relay] reply ok ${item.message_id} (error)`);
-      } catch (replyError) {
-        console.error(
-          `[relay] reply failed ${item.message_id} (error):`,
-          replyError instanceof Error ? `${replyError.name}: ${replyError.message}` : String(replyError),
-        );
-        if (this.options.onError) this.options.onError(replyError);
-      }
-      if (replied) {
-        this.processed.add(item.message_id);
-        this.replies.set(item.message_id, { error: normalized });
+        await this.client.reply(item.message_id, answer.output, answer.error);
+        break;
+      } catch (error) {
+        if (i >= 1 || Date.now() >= deadline) throw error;
       }
     }
-
-    if (this.options.onItem) this.options.onItem(item);
+    this.options.onItem?.(item);
     return item;
   }
 
@@ -363,19 +308,38 @@ export class RelayWorker {
 
     while (this.running) {
       try {
-        await this.pollOnce();
+        const limit = Math.max(1, Math.min(4, Math.floor(this.options.concurrency || 4)));
+        if (this.tasks.size >= limit) {
+          await Promise.race(this.tasks);
+          continue;
+        }
+        // Only one inbox poll waits at any time. Reserve capacity before polling.
+        this.currentPoll = this.client.inboxNext(this.config.waitSeconds);
+        const item = await this.currentPoll;
+        this.currentPoll = null;
+        if (item) {
+          const job = this.processItem(item)
+            .then(
+              () => {},
+              (err) => this.options.onError?.(err),
+            )
+            .finally(() => this.tasks.delete(job));
+          this.tasks.add(job);
+        }
         this.retryCount = 0;
       } catch (error) {
         this.retryCount += 1;
         if (this.options.onError) this.options.onError(error);
         if (this.retryCount > maxRetries) {
           this.running = false;
+          await Promise.allSettled(this.tasks);
           throw error;
         }
         const delay = Math.min(baseBackoff * 2 ** (this.retryCount - 1), 30000);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
+    await Promise.allSettled(this.tasks);
   }
 
   async start(signal?: AbortSignal): Promise<void> {

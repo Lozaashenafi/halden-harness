@@ -212,6 +212,7 @@ export class WebhookIdempotencyStore {
 
     if (
       !parsed ||
+      parsed.version !== STORE_VERSION ||
       typeof parsed.entries !== "object" ||
       parsed.entries === null ||
       Array.isArray(parsed.entries)
@@ -223,8 +224,7 @@ export class WebhookIdempotencyStore {
 
     for (const [webhookId, entry] of Object.entries(parsed.entries)) {
       if (webhookId.length === 0 || !isValidEntry(entry)) {
-        pruned = true;
-        continue;
+        throw new Error("Invalid webhook replay record");
       }
 
       if (this.isExpired(entry)) {
@@ -256,7 +256,7 @@ export class WebhookIdempotencyStore {
     const text = JSON.stringify(store, null, 2);
     const tempPath = `${this.storePath}.${process.pid}.tmp`;
 
-    fs.writeFileSync(tempPath, text, "utf8");
+    fs.writeFileSync(tempPath, text, { mode: 0o600 });
     fs.renameSync(tempPath, this.storePath);
   }
 

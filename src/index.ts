@@ -1,10 +1,12 @@
+import { createProductionRuntime } from "./core/production-runtime.js";
 import "dotenv/config";
 import { HARNESS_NAME, HARNESS_VERSION } from "./contract/tools.js";
 import { createHttpServer, readConfig } from "./server.js";
 
 try {
   const config = readConfig();
-  const server = createHttpServer(config);
+  const runtime = createProductionRuntime({ storageDir: config.ordersDir });
+  const server = createHttpServer({ ...config, runtime });
 
   server.on("error", (error: Error) => {
     console.error(`Server error: ${error.message}`);
@@ -13,8 +15,7 @@ try {
 
   server.listen(config.port, config.host, () => {
     const address = server.address();
-    const port =
-      typeof address === "object" && address !== null ? address.port : config.port;
+    const port = typeof address === "object" && address !== null ? address.port : config.port;
 
     console.log(`${HARNESS_NAME} ${HARNESS_VERSION} started.`);
     console.log(`Health check: http://${config.host}:${port}/health`);
@@ -22,7 +23,7 @@ try {
   });
 
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    server.close(() => void runtime.shutdown().then(() => process.exit(0)));
   };
 
   process.on("SIGINT", shutdown);

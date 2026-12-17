@@ -209,12 +209,7 @@ function parseMonthDay(value: string): { month: number; day: number } | null {
   return { month: monthIndex, day };
 }
 
-function utcBoundary(
-  year: number,
-  month: number,
-  day: number,
-  endOfDay: boolean,
-): string | null {
+function utcBoundary(year: number, month: number, day: number, endOfDay: boolean): string | null {
   const date = new Date(
     Date.UTC(
       year,
@@ -414,6 +409,7 @@ export class LiveProductStore {
 
     if (
       !parsed ||
+      parsed.version !== STORE_VERSION ||
       typeof parsed.products !== "object" ||
       parsed.products === null ||
       Array.isArray(parsed.products)
@@ -425,9 +421,11 @@ export class LiveProductStore {
       if (
         !isValidProductRecord(record) ||
         record.product_id !== productId ||
+        (record.live_version !== undefined &&
+          !Object.hasOwn(record.versions, record.live_version)) ||
         this.products.has(productId)
       ) {
-        continue;
+        throw new Error("Invalid or duplicate persisted record");
       }
 
       this.products.set(productId, record);
@@ -449,7 +447,7 @@ export class LiveProductStore {
     const text = JSON.stringify(store, null, 2);
     const tempPath = `${this.storePath}.${process.pid}.tmp`;
 
-    fs.writeFileSync(tempPath, text, "utf8");
+    fs.writeFileSync(tempPath, text, { mode: 0o600 });
     fs.renameSync(tempPath, this.storePath);
   }
 }

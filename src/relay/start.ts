@@ -1,16 +1,8 @@
 import "dotenv/config";
-import { OrderManager } from "../core/order-manager.js";
-import { DeliveryManager } from "../core/delivery-handler.js";
-import { LiveProductStore } from "../core/live-products.js";
-import { ProductionApp } from "../core/production-app.js";
-import { createProductionOrderProcessor } from "../core/production-workflow.js";
+import { createProductionRuntime } from "../core/production-runtime.js";
 import { readRelayConfig } from "./config.js";
 import { RelayWorker } from "./worker.js";
-import {
-  HARNESS_NAME,
-  HARNESS_VERSION,
-  describeHarness,
-} from "../contract/tools.js";
+import { HARNESS_NAME, HARNESS_VERSION, describeHarness } from "../contract/tools.js";
 
 async function main(): Promise<void> {
   const config = readRelayConfig();
@@ -19,24 +11,9 @@ async function main(): Promise<void> {
   console.log(`Relay URL: ${config.relayUrl}`);
   console.log(`Wait seconds: ${config.waitSeconds}`);
 
-  const storageDir = process.env.ORDERS_DIR?.trim() || "data/orders";
-  const products = new LiveProductStore({ storageDir });
-  const orderManager = new OrderManager({
-    storageDir,
-    processor: createProductionOrderProcessor({ storageDir, products }),
-  });
-  const productionApp = new ProductionApp({
-    storageDir,
-    products,
-    resolveWorld: (productId) => orderManager.getWorldForProduct(productId),
-  });
-  const deliveryManager = new DeliveryManager({
-    storageDir,
-    handler: (input) => productionApp.handleDelivery(input),
-  });
-
+  const runtime = createProductionRuntime();
   console.log(
-    "Production workflow enabled: discovery, build, live version routing and app webhooks.",
+    "Prebuilt Halden workflow enabled with policy configuration, version routing and app webhooks.",
   );
   console.log(
     "Keep this process running and polling while you click Check health / Check contract in Sim Hours.",
@@ -45,10 +22,8 @@ async function main(): Promise<void> {
   const worker = new RelayWorker({
     config,
     context: {
-      orderManager,
-      deliveryManager,
+      ...runtime,
       describe: () => describeHarness(),
-      handleWebhook: (event) => productionApp.handleWebhook(event),
     },
     onError: (error) => {
       console.error(
@@ -63,6 +38,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     await worker.close();
+    await runtime.shutdown();
     process.exit(0);
   };
 

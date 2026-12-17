@@ -60,6 +60,7 @@ export type WorldTicket = {
   message?: string;
   request_type?: string;
   condition?: string;
+  incomplete_items?: string[];
   returned_items?: string[];
   replacement_declined?: boolean;
 };

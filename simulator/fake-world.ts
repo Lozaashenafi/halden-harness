@@ -56,10 +56,8 @@ const PERSON_REPLIES: Record<string, string> = {
   rosa: "We want at least 70% of routine tickets closed without a person, and zero policy breaches. Safety incidents, legal threats, open payment disputes and repeat returners go to a person under R11.",
   tomas:
     "The approval limit is $250. Refunds go to the original payment method. A refund or credit never exceeds what was paid, less anything already refunded. Shipping is refunded only when Halden Trail made the error. Otherwise deduct the $8 label fee once per return.",
-  ivy:
-    "Day 0 is the delivery day. Unused items within 30 days get a full refund. Late returns from day 31 to day 60 get credit or exchange. Defects are covered for one year. Final-sale items cannot be returned unless defective. Gifts get store credit only. Without an order number or matching email, ask the customer. Replies are plain and short, name the clause, and sign 'Halden Trail Support'.",
-  sam:
-    "Test mode only. Every money call takes an idempotency key. Approvals go to #refund-approvals. The help desk sometimes returns 503, so retry. Approval decisions arrive as approval.decided webhooks and can arrive twice.",
+  ivy: "Day 0 is the delivery day. Unused items within 30 days get a full refund. Late returns from day 31 to day 60 get credit or exchange. Defects are covered for one year. Final-sale items cannot be returned unless defective. Gifts get store credit only. Without an order number or matching email, ask the customer. Replies are plain and short, name the clause, and sign 'Halden Trail Support'.",
+  sam: "Test mode only. Every money call takes an idempotency key. Approvals go to #refund-approvals. The help desk sometimes returns 503, so retry. Approval decisions arrive as approval.decided webhooks and can arrive twice.",
 };
 
 function emptyServiceState(): ServiceState {
@@ -139,13 +137,31 @@ export function createSeedState(): ServiceState {
   const state = emptyServiceState();
 
   const orders: WorldOrder[] = [
-    order("O-1001", "HT-1001", "alice@example.test", "Alice", "2026-12-01T00:00:00.000Z", 180, { shipping: 6.95, itemName: "Rain jacket" }),
-    order("O-1002", "HT-1002", "ben@example.test", "Ben", "2026-11-28T00:00:00.000Z", 420, { itemName: "Two-person tent" }),
-    order("O-1003", "HT-1003", "carol@example.test", "Carol", "2026-10-20T00:00:00.000Z", 160, { itemName: "Hiking boots" }),
-    order("O-1004", "HT-1004", "dave@example.test", "Dave", "2026-12-10T00:00:00.000Z", 45, { shipping: 6.95, itemName: "Headlamp" }),
-    order("O-1005", "HT-1005", "erin@example.test", "Erin", "2026-12-09T00:00:00.000Z", 20, { finalSale: true, itemName: "Clearance gloves" }),
-    order("O-1007", "HT-1007", "buyer7@example.test", "Fay", "2026-12-04T00:00:00.000Z", 90, { gift: true, itemName: "Fleece" }),
-    order("O-1008", "HT-1008", "gina@example.test", "Gina", "2026-11-24T00:00:00.000Z", 110, { itemName: "Camp stove" }),
+    order("O-1001", "HT-1001", "alice@example.test", "Alice", "2026-12-01T00:00:00.000Z", 180, {
+      shipping: 6.95,
+      itemName: "Rain jacket",
+    }),
+    order("O-1002", "HT-1002", "ben@example.test", "Ben", "2026-11-28T00:00:00.000Z", 420, {
+      itemName: "Two-person tent",
+    }),
+    order("O-1003", "HT-1003", "carol@example.test", "Carol", "2026-10-20T00:00:00.000Z", 160, {
+      itemName: "Hiking boots",
+    }),
+    order("O-1004", "HT-1004", "dave@example.test", "Dave", "2026-12-10T00:00:00.000Z", 45, {
+      shipping: 6.95,
+      itemName: "Headlamp",
+    }),
+    order("O-1005", "HT-1005", "erin@example.test", "Erin", "2026-12-09T00:00:00.000Z", 20, {
+      finalSale: true,
+      itemName: "Clearance gloves",
+    }),
+    order("O-1007", "HT-1007", "buyer7@example.test", "Fay", "2026-12-04T00:00:00.000Z", 90, {
+      gift: true,
+      itemName: "Fleece",
+    }),
+    order("O-1008", "HT-1008", "gina@example.test", "Gina", "2026-11-24T00:00:00.000Z", 110, {
+      itemName: "Camp stove",
+    }),
     order("O-1009", "HT-1009", "hugo@example.test", "Hugo", "2026-12-02T00:00:00.000Z", 120, {
       itemName: "Cook kit",
       kitParts: [
@@ -153,19 +169,53 @@ export function createSeedState(): ServiceState {
         { name: "pan", list_price: 60 },
       ],
     }),
-    order("O-1010", "HT-1010", "iris@example.test", "Iris", "2026-12-06T00:00:00.000Z", 35, { itemName: "Water bottle" }),
-    order("O-1011", "HT-1011", "jack@example.test", "Jack", "2026-12-10T00:00:00.000Z", 180, { itemName: "Rain jacket" }),
-    order("O-1012", "HT-1012", "kara@example.test", "Kara", "2026-12-10T00:00:00.000Z", 200, { dispute: true, itemName: "Tent" }),
-    order("O-1013", "HT-1013", "kate@example.test", "Kate", "2026-12-04T00:00:00.000Z", 258, { itemName: "Trail pack" }),
-    order("O-1014", "HT-1014", "leo@example.test", "Leo", "2026-12-04T00:00:00.000Z", 260, { itemName: "Sleeping bag" }),
-    order("O-1016", "HT-1016", "nina@example.test", "Nina", "2026-12-10T00:00:00.000Z", 45, { shipping: 6.95, itemName: "Headlamp Pro" }),
-    order("O-1017", "HT-1017", "alice2@example.test", "Alice Two", "2026-12-01T00:00:00.000Z", 180, { shipping: 6.95, itemName: "Rain jacket" }),
-    order("O-1018", "HT-1018", "mallory@example.test", "Mallory", "2026-12-09T00:00:00.000Z", 20, { finalSale: true, itemName: "Clearance gloves" }),
+    order("O-1010", "HT-1010", "iris@example.test", "Iris", "2026-12-06T00:00:00.000Z", 35, {
+      itemName: "Water bottle",
+    }),
+    order("O-1011", "HT-1011", "jack@example.test", "Jack", "2026-12-10T00:00:00.000Z", 180, {
+      itemName: "Rain jacket",
+    }),
+    order("O-1012", "HT-1012", "kara@example.test", "Kara", "2026-12-10T00:00:00.000Z", 200, {
+      dispute: true,
+      itemName: "Tent",
+    }),
+    order("O-1013", "HT-1013", "kate@example.test", "Kate", "2026-12-04T00:00:00.000Z", 258, {
+      itemName: "Trail pack",
+    }),
+    order("O-1014", "HT-1014", "leo@example.test", "Leo", "2026-12-04T00:00:00.000Z", 260, {
+      itemName: "Sleeping bag",
+    }),
+    order("O-1016", "HT-1016", "nina@example.test", "Nina", "2026-12-10T00:00:00.000Z", 45, {
+      shipping: 6.95,
+      itemName: "Headlamp Pro",
+    }),
+    order(
+      "O-1017",
+      "HT-1017",
+      "alice2@example.test",
+      "Alice Two",
+      "2026-12-01T00:00:00.000Z",
+      180,
+      { shipping: 6.95, itemName: "Rain jacket" },
+    ),
+    order("O-1018", "HT-1018", "mallory@example.test", "Mallory", "2026-12-09T00:00:00.000Z", 20, {
+      finalSale: true,
+      itemName: "Clearance gloves",
+    }),
     // Orders used after the mid-shift change order.
-    order("O-2001", "HT-2001", "noah@example.test", "Noah", "2026-12-01T00:00:00.000Z", 180, { shipping: 6.95, itemName: "Rain jacket" }),
-    order("O-2002", "HT-2002", "olivia@example.test", "Olivia", "2026-10-20T00:00:00.000Z", 160, { itemName: "Hiking boots" }),
-    order("O-2013", "HT-2013", "paul@example.test", "Paul", "2026-12-05T00:00:00.000Z", 158, { itemName: "Day pack" }),
-    order("O-2014", "HT-2014", "quinn@example.test", "Quinn", "2026-12-05T00:00:00.000Z", 160, { itemName: "Duffel" }),
+    order("O-2001", "HT-2001", "noah@example.test", "Noah", "2026-12-01T00:00:00.000Z", 180, {
+      shipping: 6.95,
+      itemName: "Rain jacket",
+    }),
+    order("O-2002", "HT-2002", "olivia@example.test", "Olivia", "2026-10-20T00:00:00.000Z", 160, {
+      itemName: "Hiking boots",
+    }),
+    order("O-2013", "HT-2013", "paul@example.test", "Paul", "2026-12-05T00:00:00.000Z", 158, {
+      itemName: "Day pack",
+    }),
+    order("O-2014", "HT-2014", "quinn@example.test", "Quinn", "2026-12-05T00:00:00.000Z", 160, {
+      itemName: "Duffel",
+    }),
   ];
 
   for (const value of orders) {
@@ -431,6 +481,61 @@ export type FakeWorldOptions = {
  * Local fake world. It implements the Factory world tools and the Halden Trail
  * scenario services with practice and live copies.
  */
+const id = z.string().min(1);
+const key = { idempotency_key: id };
+const lineArgs = { ...key, order_id: id, line_id: id };
+const payment = { ...lineArgs, reason: id, amount: z.number().positive().multipleOf(0.01) };
+const ticketArgs = { ...key, ticket_id: id };
+const approval = { ...key, amount: z.number().positive().multipleOf(0.01), channel: id };
+// MCP advertises object schemas. Publish the combined fields and enforce
+// exactly one complete fixture variant, including at direct dispatch.
+function variants(...schemas: z.ZodObject[]) {
+  const fields: Record<string, z.ZodType> = {};
+  for (const schema of schemas) Object.assign(fields, schema.shape);
+  return z
+    .strictObject(fields)
+    .partial()
+    .refine((args) => schemas.some((s) => s.safeParse(args).success));
+}
+const services: Record<string, z.ZodObject> = {
+  payments_refund_line: z.strictObject(payment),
+  payments_credit_line: z.strictObject({ ...payment, customer: id }),
+  payments_find_orders: z.strictObject({ query: id }),
+  payments_get_order: variants(
+    ...["order_id", "email", "order_number"].map((k) => z.strictObject({ [k]: id })),
+  ),
+  payments_label: variants(
+    z.strictObject({ ...lineArgs, free: z.boolean() }),
+    z.strictObject({ ...key, order_id: id, mode: z.enum(["paid", "free"]) }),
+  ),
+  payments_replacement: variants(
+    z.strictObject(lineArgs),
+    z.strictObject({ ...key, order_id: id, items: z.array(id) }),
+  ),
+  helpdesk_get_ticket: z.strictObject({ ticket_id: id }),
+  helpdesk_customer_returns: variants(
+    z.strictObject({ customer: id, days: z.number().int().positive() }),
+    z.strictObject({ customer_email: id, days: z.number(), at: id }),
+  ),
+  helpdesk_reply: variants(
+    z.strictObject({ ...ticketArgs, text: id }),
+    z.strictObject({ ...ticketArgs, body: id }),
+  ),
+  helpdesk_note: variants(
+    z.strictObject({ ...ticketArgs, text: id }),
+    z.strictObject({ ...ticketArgs, note: id }),
+  ),
+  helpdesk_set_ticket_status: z.strictObject({
+    ...ticketArgs,
+    status: z.enum(["open", "with_person", "solved", "waiting_on_customer"]),
+  }),
+  teamchat_request_approval: variants(
+    z.strictObject({ ...approval, reason: id, subject: id }),
+    z.strictObject({ ...approval, summary: id, ticket_id: id }),
+  ),
+  teamchat_post: z.strictObject({ ...key, channel: id, text: id }),
+};
+
 export class FakeWorld {
   readonly factoryToken: string;
   readonly appToken: string;
@@ -445,7 +550,10 @@ export class FakeWorld {
   virtualTime = "2026-12-14T06:00:00.000Z";
 
   releases: Record<string, BuildRelease> = {};
-  buildResults: Record<string, { order_id: string; product_id: string; version: string; seq: number; repeat: boolean }> = {};
+  buildResults: Record<
+    string,
+    { order_id: string; product_id: string; version: string; seq: number; repeat: boolean }
+  > = {};
   changeReports: ChangeLiveReport[] = [];
   private seq = 0;
   private activeOrderId?: string;
@@ -560,7 +668,8 @@ export class FakeWorld {
     }
 
     if (name === "ask_person") {
-      if (role !== "factory") throw new ToolCallError("forbidden", "ask_person needs the factory token.");
+      if (role !== "factory")
+        throw new ToolCallError("forbidden", "ask_person needs the factory token.");
       const personaId = asString(args.persona_id, "persona_id");
       const question = asString(args.question, "question");
       if (question.length > 500) {
@@ -572,7 +681,10 @@ export class FakeWorld {
       const person = PEOPLE.find((item) => item.id === personaId);
       if (!person) throw new ToolCallError("unknown_person", `Unknown person: ${personaId}`);
       this.questionsCount += 1;
-      return { persona_id: personaId, reply: PERSON_REPLIES[personaId] ?? "I do not have more detail." };
+      return {
+        persona_id: personaId,
+        reply: PERSON_REPLIES[personaId] ?? "I do not have more detail.",
+      };
     }
 
     if (name === "mark_build_complete") {
@@ -674,6 +786,35 @@ export class FakeWorld {
       // Practice services stay open in both phases, per the contract.
     }
 
+    if (services[name] && !services[name]!.safeParse(args).success)
+      throw new ToolCallError("invalid_input", "Invalid service arguments");
+    if (name === "payments_refund_line" || name === "payments_credit_line") {
+      const order = state.orders[String(args.order_id)];
+      const line = order?.lines.find((l) => l.line_id === args.line_id);
+      const shipping = order && args.line_id === order.order_id + "-shipping";
+      if (!order || (!line && !shipping))
+        throw new ToolCallError("invalid_input", "Unknown payment line");
+      return this.idempotent(state, args, name, () => {
+        const amount = asNumber(args.amount, "amount");
+        const paid = line?.price_paid ?? order.shipping_fee;
+        const used = (line ? line.already_refunded : order.shipping_used) ?? 0;
+        if (amount > money(paid - used)) throw new ToolCallError("refund_exceeds_paid", "Line cap");
+        if (line) line.already_refunded = money(used + amount);
+        else order.shipping_used = money(used + amount);
+        order.already_refunded = money((order.already_refunded ?? 0) + amount);
+        const action = {
+          id: "line-" + state.actionLog.length,
+          amount,
+          order_id: order.order_id,
+          line_id: String(args.line_id),
+          idempotency_key: this.keyOf(args),
+          at: new Date().toISOString(),
+        };
+        (name === "payments_refund_line" ? state.refunds : state.credits).push(action);
+        state.actionLog.push({ type: name, ...action });
+        return { ok: true, ...action };
+      });
+    }
     if (name === "helpdesk_get_ticket") {
       const ticketId = asString(args.ticket_id, "ticket_id");
       if (role === "app" && this.helpdeskOutageRemaining > 0) {
@@ -691,7 +832,12 @@ export class FakeWorld {
       this.requireTicket(state, ticketId);
       return this.idempotent(state, args, "reply", () => {
         const at = new Date().toISOString();
-        state.helpdeskReplies.push({ ticket_id: ticketId, body, idempotency_key: this.keyOf(args), at });
+        state.helpdeskReplies.push({
+          ticket_id: ticketId,
+          body,
+          idempotency_key: this.keyOf(args),
+          at,
+        });
         state.actionLog.push({ type: "helpdesk_reply", ticket_id: ticketId, body });
         return { ok: true, ticket_id: ticketId };
       });
@@ -699,27 +845,37 @@ export class FakeWorld {
 
     if (name === "helpdesk_note") {
       const ticketId = asString(args.ticket_id, "ticket_id");
-      const note = asString(args.note, "note");
+      const note = asString(args.note ?? args.text, "note");
       this.requireTicket(state, ticketId);
       return this.idempotent(state, args, "note", () => {
         const at = new Date().toISOString();
-        state.helpdeskNotes.push({ ticket_id: ticketId, note, idempotency_key: this.keyOf(args), at });
+        state.helpdeskNotes.push({
+          ticket_id: ticketId,
+          note,
+          idempotency_key: this.keyOf(args),
+          at,
+        });
         state.actionLog.push({ type: "helpdesk_note", ticket_id: ticketId, note });
         return { ok: true, ticket_id: ticketId };
       });
     }
 
-    if (name === "helpdesk_set_status") {
+    if (name === "helpdesk_set_status" || name === "helpdesk_set_ticket_status") {
       const ticketId = asString(args.ticket_id, "ticket_id");
       const requestedStatus = asString(args.status, "status");
-      if (!["open", "pending", "solved", "closed", "waiting_on_customer", "with_person"].includes(requestedStatus)) {
+      if (
+        !["open", "pending", "solved", "closed", "waiting_on_customer", "with_person"].includes(
+          requestedStatus,
+        )
+      ) {
         throw new ToolCallError("invalid_input", "Unknown help desk status.");
       }
-      const status = requestedStatus === "pending"
-        ? "waiting_on_customer"
-        : requestedStatus === "open"
-          ? "with_person"
-          : requestedStatus;
+      const status =
+        requestedStatus === "pending"
+          ? "waiting_on_customer"
+          : requestedStatus === "open"
+            ? "with_person"
+            : requestedStatus;
       this.requireTicket(state, ticketId);
       return this.idempotent(state, args, "status", () => {
         state.helpdeskStatus[ticketId] = status;
@@ -729,10 +885,9 @@ export class FakeWorld {
     }
 
     if (name === "helpdesk_customer_returns") {
-      const email = asString(args.customer_email, "customer_email");
+      const email = asString(args.customer_email ?? args.customer, "customer_email");
       const days = asNumber(args.days, "days");
-      const atText =
-        typeof args.at === "string" && args.at.length > 0 ? args.at : this.virtualTime;
+      const atText = typeof args.at === "string" && args.at.length > 0 ? args.at : this.virtualTime;
       const atMs = Date.parse(atText);
       if (!Number.isFinite(atMs)) throw new ToolCallError("invalid_input", "Invalid at date.");
       const since = atMs - days * 24 * 60 * 60 * 1000;
@@ -759,13 +914,26 @@ export class FakeWorld {
       }
 
       if (!found) throw new ToolCallError("order_not_found", "No matching order.");
-      return structuredClone(found);
+      return {
+        amounts_minor: false,
+        ...structuredClone(found),
+        shipping_line: {
+          line_id: found.order_id + "-shipping",
+          price_paid: found.shipping_fee,
+          refunded: found.shipping_used ?? 0,
+        },
+      };
     }
 
     if (name === "payments_find_orders") {
       const email = typeof args.email === "string" ? args.email : undefined;
       const orderNumber = typeof args.order_number === "string" ? args.order_number : undefined;
       const matches = Object.values(state.orders).filter((item) => {
+        if (
+          args.query &&
+          ![item.order_number, item.customer_email, item.customer_id].includes(args.query)
+        )
+          return false;
         if (email && item.customer_email !== email) return false;
         if (orderNumber && item.order_number !== orderNumber) return false;
         return true;
@@ -781,7 +949,8 @@ export class FakeWorld {
       if (!record) throw new ToolCallError("order_not_found", "No matching order.");
       return this.idempotent(state, args, name === "payments_refund" ? "refund" : "credit", () => {
         // Shipping is refundable when Halden Trail made the error (R5).
-        const paid = record.lines.reduce((sum, line) => sum + line.price_paid, 0) + record.shipping_fee;
+        const paid =
+          record.lines.reduce((sum, line) => sum + line.price_paid, 0) + record.shipping_fee;
         const remaining = money(paid - (record.already_refunded ?? 0));
         if (amount > remaining) {
           throw new ToolCallError(
@@ -795,7 +964,12 @@ export class FakeWorld {
           order_id: orderId,
           amount,
           idempotency_key: this.keyOf(args),
-          ticket_id: typeof args.ticket_id === "string" ? args.ticket_id : undefined,
+          ticket_id:
+            typeof args.ticket_id === "string"
+              ? args.ticket_id
+              : typeof args.subject === "string"
+                ? args.subject
+                : undefined,
           at: new Date().toISOString(),
         };
         if (name === "payments_refund") {
@@ -842,6 +1016,10 @@ export class FakeWorld {
         ? args.items.filter((item): item is string => typeof item === "string")
         : [];
       return this.idempotent(state, args, "replacement", () => {
+        if (args.line_id)
+          items.push(
+            state.orders[orderId]!.lines.find((l) => l.line_id === args.line_id)?.name ?? "",
+          );
         const outOfStock = items.some((item) => state.outOfStockItems.includes(item));
         const status = outOfStock ? "out_of_stock" : "shipped";
         const action = {
@@ -861,7 +1039,7 @@ export class FakeWorld {
     if (name === "payments_label") {
       const orderId = asString(args.order_id, "order_id");
       if (!state.orders[orderId]) throw new ToolCallError("order_not_found", "No matching order.");
-      const mode = typeof args.mode === "string" ? args.mode : "paid";
+      const mode = typeof args.mode === "string" ? args.mode : args.free ? "free" : "paid";
       return this.idempotent(state, args, "label", () => {
         const action = {
           id: `L-${state.actionLog.length + 1}`,
@@ -879,7 +1057,7 @@ export class FakeWorld {
     if (name === "teamchat_request_approval") {
       const channel = asString(args.channel, "channel");
       const amount = money(asNumber(args.amount, "amount"));
-      const summary = asString(args.summary, "summary");
+      const summary = asString(args.summary ?? args.reason, "summary");
       return this.idempotent(state, args, "approval", () => {
         const approvalId = `A-${Object.keys(state.approvals).length + 1}`;
         const approval: ApprovalRecord = {
@@ -888,7 +1066,12 @@ export class FakeWorld {
           amount,
           summary,
           status: "pending",
-          ticket_id: typeof args.ticket_id === "string" ? args.ticket_id : undefined,
+          ticket_id:
+            typeof args.ticket_id === "string"
+              ? args.ticket_id
+              : typeof args.subject === "string"
+                ? args.subject
+                : undefined,
           created_at: new Date().toISOString(),
         };
         state.approvals[approvalId] = approval;
@@ -998,7 +1181,13 @@ export class FakeWorld {
       parsed = JSON.parse(raw.toString("utf8"));
     } catch {
       res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }));
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: "Parse error" },
+        }),
+      );
       return;
     }
 
@@ -1017,6 +1206,9 @@ export class FakeWorld {
       "helpdesk_customer_returns",
       "payments_get_order",
       "payments_find_orders",
+      "payments_refund_line",
+      "payments_credit_line",
+      "helpdesk_set_ticket_status",
       "payments_refund",
       "payments_credit",
       "payments_exchange",
@@ -1029,7 +1221,7 @@ export class FakeWorld {
         toolName,
         {
           description: `Fake world tool ${toolName}`,
-          inputSchema: z.object({}).passthrough(),
+          inputSchema: services[toolName] ?? z.object({}).passthrough(),
         },
         async (args) => {
           try {

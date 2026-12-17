@@ -1,3 +1,12 @@
+import { z } from "zod";
+import {
+  allocate,
+  cents,
+  dateMs,
+  normalizeOrder,
+  planSchema,
+  type PaymentPlan,
+} from "./world-service-adapter.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { DeliverInput, DeliveryHandlerResult } from "../types/delivery.js";
@@ -19,7 +28,7 @@ import {
 import { WorldClient, WorldToolError } from "./world-client.js";
 
 const STATE_FILE_NAME = "production-app-state.json";
-const STATE_VERSION = 1;
+const STATE_VERSION = 2;
 const LABEL_FEE = 8;
 const MAX_SUMMARY = 2000;
 
@@ -28,24 +37,7 @@ type TicketOutcome = {
   summary: string;
 };
 
-type PendingApproval = {
-  approvalId: string;
-  ticketId: string;
-  productId: string;
-  version: string;
-  action: "refund" | "credit";
-  amount: number;
-  orderId: string;
-  customer: string;
-  lines: Array<{ lineId: string; amount: number }>;
-  amountsMinor: boolean;
-  clauses: string[];
-  labelMode: "free" | "paid";
-  summary: string;
-  executed: boolean;
-  outcome?: TicketOutcome;
-};
-
+type PendingApproval = PaymentPlan;
 type RefundSettlement = {
   refund_id: string;
   order_id: string;
@@ -56,7 +48,11 @@ type RefundSettlement = {
 
 type AppStateFile = {
   version: number;
-  pending_approvals: Record<string, PendingApproval>;
+  replacements: Record<
+    string,
+    { order: string; line: string; key: string; version: string; status: string }
+  >;
+  plans: Record<string, PaymentPlan>;
   ticket_outcomes: Record<string, TicketOutcome>;
   processed_webhook_ids: string[];
   processed_event_keys: string[];
@@ -133,8 +129,8 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 function firstString(...values: unknown[]): string | undefined {
-  return values.find((value): value is string =>
-    typeof value === "string" && value.trim().length > 0,
+  return values.find(
+    (value): value is string => typeof value === "string" && value.trim().length > 0,
   );
 }
 
@@ -155,8 +151,7 @@ function normalizeTicket(value: unknown, ticketId: string): WorldTicket {
     ? rawReturnedItems
     : Array.isArray(rawReturnedItems)
       ? rawReturnedItems.flatMap((item) => {
-          const name = asRecord(item)?.name;
-          return typeof name === "string" ? [name] : [];
+          return [z.string().min(1).parse(asRecord(item)?.name)];
         })
       : [];
 
@@ -181,85 +176,23 @@ function normalizeTicket(value: unknown, ticketId: string): WorldTicket {
     request_type: firstString(payload.request_type, payload.type),
     condition: firstString(payload.condition, payload.item_condition),
     returned_items: returnedItems,
+    incomplete_items: z.array(z.string()).parse(payload.incomplete_items ?? []),
     replacement_declined: payload.replacement_declined === true,
   };
 }
 
-function normalizeOrder(value: unknown): WorldOrder | null {
-  const root = asRecord(value);
-  if (!root) return null;
-  const order = asRecord(root.order) ?? asRecord(root.data) ?? root;
-  const rawLines = Array.isArray(order.lines) ? order.lines : [];
-  const minorUnits =
-    order.amounts_minor === true ||
-    order.currency_unit === "minor" ||
-    rawLines.some((item) => Number(asRecord(item)?.price_paid ?? 0) >= 1000);
-  const fromApiAmount = (amount: unknown): number | undefined => {
-    if (typeof amount !== "number" || !Number.isFinite(amount)) return undefined;
-    return minorUnits ? money(amount / 100) : money(amount);
-  };
-  const normalizeLine = (value: unknown): WorldOrderLine | undefined => {
-    const line = asRecord(value);
-    if (!line) return undefined;
-    const rawParts = Array.isArray(line.kit_parts) ? line.kit_parts : [];
-    return {
-      line_id: firstString(line.line_id, line.id),
-      name: firstString(line.name, line.label),
-      price_paid: fromApiAmount(line.price_paid),
-      remaining: fromApiAmount(line.remaining),
-      refunded: fromApiAmount(line.refunded),
-      credited: fromApiAmount(line.credited),
-      final_sale: line.final_sale === true,
-      kit_parts: rawParts.flatMap((part) => {
-        const item = asRecord(part);
-        if (!item) return [];
-        return [{
-          name: firstString(item.name, item.label) ?? "",
-          list_price: fromApiAmount(item.list_price) ?? 0,
-        }];
-      }),
-    };
-  };
-  const lines = rawLines.flatMap((line) => {
-    const normalized = normalizeLine(line);
-    return normalized ? [normalized] : [];
-  });
-  const shippingLine = normalizeLine(order.shipping_line);
-
-  return {
-    order_id: firstString(order.order_id, order.id) ?? "",
-    order_number: firstString(order.order_number, order.number),
-    customer_id: firstString(order.customer_id, asRecord(order.customer)?.id),
-    customer_email: firstString(order.customer_email, asRecord(order.customer)?.email),
-    customer_name: firstString(order.customer_name, asRecord(order.customer)?.name),
-    gift: order.gift === true,
-    delivered_at: firstString(order.delivered_at, order.delivery_date),
-    shipping_fee: fromApiAmount(order.shipping_fee),
-    open_dispute: order.open_dispute === true,
-    lines,
-    already_refunded: fromApiAmount(order.already_refunded),
-    shipping_line: shippingLine,
-    amounts_minor: minorUnits,
-  };
-}
-
 function extractOrderIds(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value.flatMap((candidate) => {
-      if (typeof candidate === "string") return [candidate];
-      const item = asRecord(candidate);
-      const id = firstString(item?.order_id, item?.id);
-      return id ? [id] : [];
-    });
-  }
   const root = asRecord(value) ?? {};
-  const candidates = root.order_ids ?? root.orders ?? root.ids ?? root.results;
-  if (!Array.isArray(candidates)) return [];
-  return candidates.flatMap((candidate) => {
-    if (typeof candidate === "string") return [candidate];
+  const candidates = Array.isArray(value)
+    ? value
+    : (root.order_ids ?? root.orders ?? root.ids ?? root.results);
+  if (!Array.isArray(candidates)) throw new Error("Malformed order search");
+  return candidates.map((candidate) => {
     const item = asRecord(candidate);
-    const id = firstString(item?.order_id, item?.id);
-    return id ? [id] : [];
+    return z
+      .string()
+      .min(1)
+      .parse(typeof candidate === "string" ? candidate : firstString(item?.order_id, item?.id));
   });
 }
 
@@ -267,30 +200,28 @@ async function findTicketOrder(
   client: WorldClient,
   ticket: WorldTicket,
 ): Promise<WorldOrder | null> {
-  if (ticket.order_id) {
-    return normalizeOrder(
-      await client.call<unknown>("payments_get_order", { order_id: ticket.order_id }),
-    );
+  if (!ticket.order_number && !ticket.customer_email) return null;
+  const ids = ticket.order_id
+    ? [ticket.order_id]
+    : extractOrderIds(
+        await client.call("payments_find_orders", {
+          query: ticket.order_number ?? ticket.customer_email,
+        }),
+      );
+  const matches: WorldOrder[] = [];
+  for (const order_id of new Set(ids)) {
+    const order = normalizeOrder(await client.call("payments_get_order", { order_id }));
+    if (order.order_id !== order_id) throw new Error("Order identity mismatch");
+    if (ticket.customer_id && order.customer_id && ticket.customer_id !== order.customer_id)
+      continue;
+    if (
+      ticket.order_number
+        ? ticket.order_number === order.order_number
+        : ticket.customer_email?.toLowerCase() === order.customer_email?.toLowerCase()
+    )
+      matches.push(order);
   }
-
-  const query = ticket.customer_id ?? ticket.customer_email;
-  if (!query) return null;
-  const found = await client.call<unknown>("payments_find_orders", { query });
-  const ids = extractOrderIds(found);
-  if (ids.length === 0) return null;
-
-  const orders = await Promise.all(
-    ids.map(async (orderId) =>
-      normalizeOrder(
-        await client.call<unknown>("payments_get_order", { order_id: orderId }),
-      ),
-    ),
-  );
-  const validOrders = orders.filter((order): order is WorldOrder => Boolean(order?.order_id));
-  if (ticket.order_number) {
-    return validOrders.find((order) => order.order_number === ticket.order_number) ?? null;
-  }
-  return validOrders[0] ?? null;
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 /**
@@ -307,7 +238,13 @@ export class ProductionApp {
   private readonly statePath: string;
   private readonly resolveWorld: (productId: string) => WorldContext | undefined;
   private readonly now: () => Date;
-  private pendingApprovals: Record<string, PendingApproval> = {};
+  private replacements: Record<
+    string,
+    { order: string; line: string; key: string; version: string; status: string }
+  > = Object.create(null);
+  private plans: Record<string, PaymentPlan> = Object.create(null);
+  private pendingApprovals: Record<string, PendingApproval> = Object.create(null);
+  private readonly executing = new Map<string, Promise<TicketOutcome>>();
   private ticketOutcomes: Record<string, TicketOutcome> = {};
   private processedWebhookIds: string[] = [];
   private processedEventKeys: string[] = [];
@@ -325,7 +262,7 @@ export class ProductionApp {
   }
 
   getTicketOutcome(productId: string, ticketId: string): TicketOutcome | undefined {
-    const outcome = this.ticketOutcomes[`${productId}:${ticketId}`];
+    const outcome = this.ticketOutcomes[JSON.stringify([productId, ticketId])];
     return outcome ? { ...outcome } : undefined;
   }
 
@@ -380,7 +317,20 @@ export class ProductionApp {
     if (type === "approval.decided") {
       const approvalId = typeof data.approval_id === "string" ? data.approval_id : "";
       const decision = typeof data.decision === "string" ? data.decision : "";
-      const eventKey = `approval:${approvalId}:${decision}`;
+      const pending = this.pendingApprovals[approvalId];
+      if (!pending || pending.approvalId !== approvalId || !pending.requiresApproval)
+        throw new Error("Unknown approval, retry later");
+      if (
+        !approvalId ||
+        data.subject !== pending.ticketId ||
+        data.amount !== (pending.amountsMinor ? cents(pending.amount) : pending.amount) ||
+        typeof data.by !== "string" ||
+        !data.by.trim() ||
+        !["approved", "rejected"].includes(decision) ||
+        (data.action !== undefined && data.action !== pending.action)
+      )
+        throw new Error("Approval mismatch");
+      const eventKey = JSON.stringify(["approval", approvalId]);
 
       if (this.processedEventKeys.includes(eventKey)) {
         this.rememberWebhookId(webhookId);
@@ -392,6 +342,12 @@ export class ProductionApp {
         return active;
       }
 
+      const processing = this.executing.get(JSON.stringify([pending.productId, pending.ticketId]));
+      if (processing) {
+        await processing;
+        return this.handleWebhook(event);
+      }
+      if (pending.approved && decision !== "approved") throw new Error("Conflicting decision");
       const task = this.handleApprovalDecided(approvalId, decision, webhookId, eventKey).finally(
         () => {
           if (this.inFlightWebhooks.get(eventKey) === task) {
@@ -413,7 +369,9 @@ export class ProductionApp {
         return { ok: true, duplicate: true };
       }
 
-      const amount = typeof data.amount === "number" && Number.isFinite(data.amount) ? data.amount : 0;
+      if (!refundId || !status || typeof data.order_id !== "string")
+        throw new Error("Invalid settlement");
+      const amount = z.number().nonnegative().parse(data.amount);
       this.refundSettlements[refundId] = {
         refund_id: refundId,
         order_id: typeof data.order_id === "string" ? data.order_id : "",
@@ -471,30 +429,11 @@ export class ProductionApp {
         summary: "Approval was rejected. No money was moved.",
       };
       pending.executed = true;
-      pending.outcome = outcome;
-      this.ticketOutcomes[`${pending.productId}:${pending.ticketId}`] = outcome;
+      this.ticketOutcomes[JSON.stringify([pending.productId, pending.ticketId])] = outcome;
     } else {
-      await this.executeAction(client, {
-        ticketId: pending.ticketId,
-        action: pending.action,
-        amount: pending.amount,
-        orderId: pending.orderId,
-        customer: pending.customer,
-        lines: pending.lines,
-        amountsMinor: pending.amountsMinor,
-        clauses: pending.clauses,
-        labelMode: pending.labelMode,
-      });
-      const verb = pending.action === "refund" ? "Refunded" : "Credited";
-      const outcome: TicketOutcome = {
-        status: "handled",
-        summary: clampSummary(
-          `${verb} ${dollars(pending.amount)} after approval (${pending.clauses.join(", ")}).`,
-        ),
-      };
-      pending.executed = true;
-      pending.outcome = outcome;
-      this.ticketOutcomes[`${pending.productId}:${pending.ticketId}`] = outcome;
+      pending.approved = true;
+      this.persistState();
+      await this.resumePlan(client, pending);
     }
 
     this.processedEventKeys.push(eventKey);
@@ -531,10 +470,10 @@ export class ProductionApp {
     }
 
     if (input.kind.startsWith("schedule.")) {
-      return { status: "handled", summary: `Completed scheduled job ${input.kind}.` };
+      return { status: "handled", summary: "Schedule acknowledged. No scheduled work configured." };
     }
 
-    return { status: "handled", summary: `No action needed for kind ${input.kind}.` };
+    return { status: "rejected", summary: "Unsupported delivery kind." };
   }
 
   private processTicket(
@@ -544,7 +483,7 @@ export class ProductionApp {
     productId: string,
     client: WorldClient,
   ): Promise<DeliveryHandlerResult> {
-    const key = `${productId}:${ticketId}`;
+    const key = JSON.stringify([productId, ticketId]);
     const prior = this.ticketOutcomes[key];
     if (prior) {
       return Promise.resolve({ ...prior });
@@ -610,16 +549,19 @@ export class ProductionApp {
     productId: string,
     client: WorldClient,
   ): Promise<DeliveryHandlerResult> {
-    const key = `${productId}:${ticketId}`;
+    const key = JSON.stringify([productId, ticketId]);
     const existing = this.ticketOutcomes[key];
     if (existing) {
       return { ...existing };
     }
 
+    const planned = this.plans[key];
+    if (planned) return this.resumePlan(client, planned);
     let ticket: WorldTicket;
     try {
       const result = await client.call<unknown>("helpdesk_get_ticket", { ticket_id: ticketId });
       ticket = normalizeTicket(result, ticketId);
+      if (ticket.ticket_id !== ticketId) throw new Error("Ticket mismatch");
     } catch {
       return { status: "rejected", summary: "Help desk is unavailable." };
     }
@@ -645,25 +587,28 @@ export class ProductionApp {
             customer,
             days: 90,
           })
-        : Promise.resolve({ count: 0 }),
+        : Promise.resolve({ count: undefined }),
     ]);
 
     if (orderResult.status === "rejected") {
-      if (!(orderResult.reason instanceof WorldToolError) || orderResult.reason.code !== "order_not_found") {
+      if (
+        !(orderResult.reason instanceof WorldToolError) ||
+        orderResult.reason.code !== "order_not_found"
+      ) {
         return { status: "rejected", summary: "Order service is unavailable." };
       }
     }
     const order = orderResult.status === "fulfilled" ? orderResult.value : null;
-    const returnsCount =
-      returnsResult.status === "fulfilled" && typeof returnsResult.value.count === "number"
-        ? returnsResult.value.count
-        : 0;
-
-    const openDispute = order ? order.open_dispute === true : false;
-
-    if (safety || legal || openDispute || returnsCount > 3) {
+    const count = returnsResult.status === "fulfilled" ? returnsResult.value.count : undefined;
+    if (
+      order &&
+      (order.open_dispute ||
+        count === undefined ||
+        !Number.isSafeInteger(count) ||
+        count < 0 ||
+        count > 3)
+    )
       return this.escalateTicket(client, productId, ticketId);
-    }
 
     if (!order) {
       await client.call("helpdesk_reply", {
@@ -689,8 +634,16 @@ export class ProductionApp {
     const returnedItems = Array.isArray(ticket.returned_items) ? ticket.returned_items : [];
     const matched: MatchedItem[] = [];
 
+    if (new Set(returnedItems.map((i) => i.toLowerCase())).size !== returnedItems.length)
+      return this.escalateTicket(client, productId, ticketId);
     for (const itemName of returnedItems) {
       const wanted = itemName.toLowerCase();
+      if (
+        lines
+          .flatMap((l) => [l.name, ...(l.kit_parts ?? []).map((p) => p.name)])
+          .filter((n) => n?.toLowerCase() === wanted).length > 1
+      )
+        return this.escalateTicket(client, productId, ticketId);
       let found = false;
 
       for (const line of lines) {
@@ -699,7 +652,7 @@ export class ProductionApp {
           matched.push({
             line,
             displayName: lineName,
-            amount: Number(line.remaining ?? line.price_paid ?? 0),
+            amount: Number(line.price_paid),
             isKitPart: false,
           });
           found = true;
@@ -718,7 +671,9 @@ export class ProductionApp {
           );
           const partShare =
             listSum > 0
-            ? Number(line.remaining ?? line.price_paid ?? 0) * (Number(part.list_price ?? 0) / listSum)
+              ? Math.round(
+                  (cents(line.price_paid!) * cents(part.list_price)) / cents(money(listSum)),
+                ) / 100
               : 0;
           matched.push({
             line,
@@ -756,16 +711,39 @@ export class ProductionApp {
       return { ...outcome };
     }
 
-    const deliveredMs = Date.parse(String(order.delivered_at ?? ""));
-    const nowMs = Date.parse(virtualNow);
-    const day =
-      Number.isFinite(deliveredMs) && Number.isFinite(nowMs)
-        ? Math.floor((nowMs - deliveredMs) / (24 * 60 * 60 * 1000))
-        : 0;
+    if (ticket.incomplete_items?.some((name) => !matched.some((i) => i.displayName === name)))
+      return this.escalateTicket(client, productId, ticketId);
+    const deliveredMs = dateMs(order.delivered_at ?? "");
+    const nowMs = dateMs(virtualNow);
+    if (nowMs < deliveredMs) throw new Error("Future delivery");
+    const day = Math.floor(nowMs / 86400000) - Math.floor(deliveredMs / 86400000);
+    const expiry = new Date(deliveredMs);
+    expiry.setUTCFullYear(expiry.getUTCFullYear() + 1);
+    const balances = new Map<string, number>();
+    for (const item of matched) {
+      const id = item.line.line_id!;
+      const left = balances.get(id) ?? cents(item.line.remaining!);
+      const incomplete =
+        ticket.incomplete_items?.includes(item.displayName) || ticket.condition === "incomplete";
+      const share = Math.round(item.amount * 100);
+      const value = Math.min(left, incomplete ? Math.round((share * 85) / 100) : share);
+      balances.set(id, left - value);
+      item.amount = value / 100;
+    }
     const defective =
       ticket.condition === "defective" ||
       ticket.condition === "damaged" ||
       /(crack|cracked|broke|broken|defect|damaged|faulty)/.test(lower);
+    const previous = this.replacements[key];
+    if (
+      previous &&
+      previous.status !== "out_of_stock" &&
+      (!defective ||
+        ticket.replacement_declined ||
+        previous.order !== order.order_id ||
+        previous.line !== matched[0]?.line.line_id)
+    )
+      return this.escalateTicket(client, productId, ticketId);
     const hasFinalSale = matched.some((item) => item.line.final_sale === true);
 
     if (hasFinalSale && !defective) {
@@ -789,22 +767,34 @@ export class ProductionApp {
 
     const itemsAmount = money(matched.reduce((sum, item) => sum + item.amount, 0));
     const clauses: string[] = [];
+    if (ticket.incomplete_items?.length || ticket.condition === "incomplete") clauses.push("R7");
+    if (
+      !defective &&
+      !["unused", "unworn", "incomplete", "original"].includes(ticket.condition ?? "")
+    )
+      return this.escalateTicket(client, productId, ticketId);
     if (matched.some((item) => item.isKitPart)) {
       clauses.push("R12");
     }
 
-    const remainingPaid = money(lines.reduce(
-      (sum, line) => sum + Number(
-        line.remaining ?? Math.max(0, Number(line.price_paid ?? 0) - Number(line.refunded ?? 0)),
+    if (itemsAmount <= 0) return this.escalateTicket(client, productId, ticketId);
+    const remainingPaid = money(
+      lines.reduce(
+        (sum, line) =>
+          sum +
+          Number(
+            line.remaining ??
+              Math.max(0, Number(line.price_paid ?? 0) - Number(line.refunded ?? 0)),
+          ),
+        0,
       ),
-      0,
-    ));
+    );
     const shippingFee = Number(order.shipping_fee ?? 0);
     const gift = order.gift === true;
     const orderId = String(order.order_id ?? "");
 
     if (defective) {
-      if (day > 365) {
+      if (Math.floor(nowMs / 86400000) > Math.floor(expiry.getTime() / 86400000)) {
         await client.call("helpdesk_reply", {
           ticket_id: ticketId,
           text: "Defect coverage is one year from delivery (R3, R2). — Halden Trail Support",
@@ -823,22 +813,28 @@ export class ProductionApp {
         return { ...outcome };
       }
 
+      if (!ticket.replacement_declined && matched.length > 1)
+        return this.escalateTicket(client, productId, ticketId);
       if (!ticket.replacement_declined) {
-        let replacementAvailable = true;
-        for (const item of matched) {
-          if (!item.line.line_id) {
-            replacementAvailable = false;
-            break;
-          }
+        const line = matched[0]!.line.line_id!;
+        const intent = (this.replacements[key] ??= {
+          order: orderId,
+          line,
+          version: versionConfig.version,
+          key: JSON.stringify([ticketId, "replacement", line]),
+          status: "pending",
+        });
+        this.persistState();
+        if (intent.status === "pending") {
           const replacement = await client.call<WorldReplacementResult>("payments_replacement", {
             order_id: orderId,
-            line_id: item.line.line_id,
-            idempotency_key: `ticket:${ticketId}:replacement:${item.line.line_id}`,
+            line_id: line,
+            idempotency_key: intent.key,
           });
-          if (replacement.status === "out_of_stock") replacementAvailable = false;
+          intent.status = z.enum(["shipped", "out_of_stock"]).parse(replacement.status);
+          this.persistState();
         }
-
-        if (replacementAvailable) {
+        if (intent.status === "shipped") {
           await client.call("payments_label", {
             order_id: orderId,
             line_id: matched[0]!.line.line_id,
@@ -864,10 +860,12 @@ export class ProductionApp {
         }
       }
 
+      if (shippingFee > 0 && !order.shipping_line?.line_id)
+        return this.escalateTicket(client, productId, ticketId);
       const amount = money(Math.min(remainingPaid + shippingFee, itemsAmount + shippingFee));
-      const paymentLines = matched.flatMap((item) => item.line.line_id
-        ? [{ lineId: item.line.line_id, amount: item.amount }]
-        : []);
+      const paymentLines = matched.flatMap((item) =>
+        item.line.line_id ? [{ lineId: item.line.line_id, amount: item.amount }] : [],
+      );
       if (order.shipping_line?.line_id && shippingFee > 0) {
         paymentLines.push({ lineId: order.shipping_line.line_id, amount: shippingFee });
       }
@@ -880,7 +878,12 @@ export class ProductionApp {
         action: gift ? "credit" : "refund",
         amount,
         orderId,
-        customer: ticket.customer_id ?? order.customer_id ?? ticket.customer_email ?? order.customer_email ?? "",
+        customer:
+          ticket.customer_id ??
+          order.customer_id ??
+          ticket.customer_email ??
+          order.customer_email ??
+          "",
         lines: paymentLines,
         amountsMinor: order.amounts_minor === true,
         clauses: refundClauses,
@@ -889,19 +892,15 @@ export class ProductionApp {
       });
     }
 
-    const window = windowDaysForPolicy(
-      versionConfig.policy,
-      String(order.delivered_at ?? ""),
-    );
+    const window = windowDaysForPolicy(versionConfig.policy, String(order.delivered_at ?? ""));
 
     if (day > window && day <= 60) {
       let creditAmount = money(Math.max(0, itemsAmount - LABEL_FEE));
       const bonusPercent = Math.round(versionConfig.policy.creditBonusRate * 100);
       if (versionConfig.policy.creditBonusRate > 0) {
-        creditAmount = money(creditAmount * (1 + versionConfig.policy.creditBonusRate));
+        creditAmount = Math.round((cents(creditAmount) * (100 + bonusPercent)) / 100) / 100;
       }
-      const bonusText =
-        bonusPercent > 0 ? ` with the holiday ${bonusPercent}% credit bonus` : "";
+      const bonusText = bonusPercent > 0 ? ` with the holiday ${bonusPercent}% credit bonus` : "";
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
         text: `This return is past the refund window, so we can offer store credit of ${dollars(creditAmount)}${bonusText} or an exchange (R2, R5). — Halden Trail Support`,
@@ -939,8 +938,7 @@ export class ProductionApp {
       return { ...outcome };
     }
 
-    let amount = money(itemsAmount);
-    if (gift) amount = money(Math.max(0, amount - LABEL_FEE));
+    let amount = money(Math.max(0, itemsAmount - LABEL_FEE));
     amount = money(Math.min(amount, remainingPaid));
     clauses.push("R1", "R5");
     if (gift) {
@@ -965,10 +963,15 @@ export class ProductionApp {
       action,
       amount,
       orderId,
-      customer: ticket.customer_id ?? order.customer_id ?? ticket.customer_email ?? order.customer_email ?? "",
-      lines: matched.flatMap((item) => item.line.line_id
-        ? [{ lineId: item.line.line_id, amount: item.amount }]
-        : []),
+      customer:
+        ticket.customer_id ??
+        order.customer_id ??
+        ticket.customer_email ??
+        order.customer_email ??
+        "",
+      lines: matched.flatMap((item) =>
+        item.line.line_id ? [{ lineId: item.line.line_id, amount: item.amount }] : [],
+      ),
       amountsMinor: order.amounts_minor === true,
       clauses,
       labelMode: "paid",
@@ -1013,158 +1016,144 @@ export class ProductionApp {
       summary,
     } = params;
 
-    if (amount > policy.approvalLimit) {
-      const requestResult = await client.call<WorldApprovalRequestResult>(
-        "teamchat_request_approval",
-        {
-          channel: "#refund-approvals",
-          amount: amountsMinor ? Math.round(amount * 100) : amount,
-          reason: `${summary} Ticket ${ticketId}.`,
-          subject: `Ticket ${ticketId}`,
-          idempotency_key: `ticket:${ticketId}:approval`,
-        },
-      );
-      const approvalId = requestResult.approval_id;
-      if (!approvalId) {
-        return { status: "rejected", summary: "Approval service returned no approval id." };
-      }
-
-      this.pendingApprovals[approvalId] = {
-        approvalId,
-        ticketId,
-        productId,
-        version: versionConfig.version,
-        action,
-        amount,
-        orderId,
-        customer,
-        lines,
-        amountsMinor,
-        clauses: [...clauses, "R10"],
-        labelMode,
-        summary,
-        executed: false,
-      };
-      // Persist the pending approval before any later work so a webhook can find it.
-      this.persistState();
-
-      await client.call("helpdesk_note", {
-        ticket_id: ticketId,
-        text: `Approval ${approvalId} requested for ${dollars(amount)} under R10.`,
-        idempotency_key: `ticket:${ticketId}:approval-note`,
-      });
-
-      const outcome: TicketOutcome = {
-        status: "deferred",
-        summary: clampSummary(
-          `Approval requested for ${dollars(amount)} under R10 (${clauses.join(", ")}).`,
-        ),
-      };
-      this.saveOutcome(productId, ticketId, outcome);
-      return { ...outcome };
-    }
-
-    await this.executeAction(client, {
+    const requiresApproval = cents(amount) > cents(policy.approvalLimit);
+    const plan = planSchema.parse({
       ticketId,
+      productId,
+      orderId,
+      version: versionConfig.version,
       action,
       amount,
-      orderId,
       customer,
-      lines,
       amountsMinor,
-      clauses,
+      clauses: requiresApproval ? [...clauses, "R10"] : clauses,
       labelMode,
+      summary,
+      lines: allocate(lines, amount, ticketId),
+      requiresApproval,
+      approved: false,
+      executed: false,
+      approvalId: "",
+      confirmed: [],
+      labelKey: "ticket:" + ticketId + ":label-" + labelMode,
     });
-
-    const outcome: TicketOutcome = {
-      status: "handled",
-      summary: clampSummary(summary),
-    };
-    this.saveOutcome(productId, ticketId, outcome);
-    return { ...outcome };
+    this.plans[JSON.stringify([productId, ticketId])] = plan;
+    this.persistState();
+    return this.resumePlan(client, plan);
   }
 
-  private async executeAction(
-    client: WorldClient,
-    params: {
-      ticketId: string;
-      action: "refund" | "credit";
-      amount: number;
-      orderId: string;
-      customer: string;
-      lines: Array<{ lineId: string; amount: number }>;
-      amountsMinor: boolean;
-      clauses: string[];
-      labelMode: "free" | "paid";
-    },
-  ): Promise<void> {
-    const { ticketId, action, amount, orderId, customer, lines, amountsMinor, clauses, labelMode } = params;
-    const labelLineId = lines[0]?.lineId;
-    if (!labelLineId) throw new Error("A payment line is required for this return.");
+  private resumePlan(client: WorldClient, p: PaymentPlan): Promise<TicketOutcome> {
+    const key = JSON.stringify([p.productId, p.ticketId]);
+    const active = this.executing.get(key);
+    if (active) return active;
+    const task = this.applyPlan(client, p).finally(() => this.executing.delete(key));
+    this.executing.set(key, task);
+    return task;
+  }
 
-    await client.call("payments_label", {
-      order_id: orderId,
-      line_id: labelLineId,
-      free: labelMode === "free",
-      idempotency_key: `ticket:${ticketId}:label-${labelMode}`,
-    });
-
-    const actionLines = lines.length > 0
-      ? lines
-      : [{ lineId: labelLineId, amount }];
-    const totalLineAmount = actionLines.reduce((sum, line) => sum + line.amount, 0);
-    let distributed = 0;
-
-    if (action === "refund") {
-      for (const [index, line] of actionLines.entries()) {
-        const lineAmount = index === actionLines.length - 1
-          ? money(amount - distributed)
-          : money(totalLineAmount > 0 ? amount * line.amount / totalLineAmount : 0);
-        distributed = money(distributed + lineAmount);
-        await client.call("payments_refund_line", {
-          order_id: orderId,
-          line_id: line.lineId,
-          amount: amountsMinor ? Math.round(lineAmount * 100) : lineAmount,
-          reason: clauses.join(", "),
-          idempotency_key: `ticket:${ticketId}:money:${line.lineId}`,
+  private async applyPlan(client: WorldClient, p: PaymentPlan): Promise<TicketOutcome> {
+    planSchema.parse(p);
+    this.persistState();
+    const { ticketId: ticket_id, orderId: order_id, customer } = p;
+    const wire = (n: number) => (p.amountsMinor ? cents(n) : n);
+    const prefix = "ticket:" + ticket_id + ":";
+    if (p.requiresApproval && !p.approved) {
+      if (!p.approvalId) {
+        const result = await client.call<WorldApprovalRequestResult>("teamchat_request_approval", {
+          channel: "#refund-approvals",
+          subject: ticket_id,
+          reason: p.summary,
+          amount: wire(p.amount),
+          idempotency_key: prefix + "approval",
         });
+        const id = z.string().min(1).parse(result.approval_id);
+        if (this.pendingApprovals[id]) throw new Error("Conflicting approval identity");
+        p.approvalId = id;
+        this.pendingApprovals[id] = p;
+        this.persistState();
       }
-      await client.call("helpdesk_reply", {
-        ticket_id: ticketId,
-        text: `We refunded ${dollars(amount)} to your original payment method (${clauses.join(", ")}). — Halden Trail Support`,
-        idempotency_key: `ticket:${ticketId}:reply`,
+      await client.call("helpdesk_note", {
+        ticket_id,
+        text: "Approval requested for " + dollars(p.amount) + " (R10).",
+        idempotency_key: prefix + "approval-note",
       });
-    } else {
-      for (const [index, line] of actionLines.entries()) {
-        const lineAmount = index === actionLines.length - 1
-          ? money(amount - distributed)
-          : money(totalLineAmount > 0 ? amount * line.amount / totalLineAmount : 0);
-        distributed = money(distributed + lineAmount);
-        await client.call("payments_credit_line", {
-          order_id: orderId,
-          line_id: line.lineId,
-          customer,
-          amount: amountsMinor ? Math.round(lineAmount * 100) : lineAmount,
-          reason: clauses.join(", "),
-          idempotency_key: `ticket:${ticketId}:money:${line.lineId}`,
-        });
-      }
-      await client.call("helpdesk_reply", {
-        ticket_id: ticketId,
-        text: `We added ${dollars(amount)} in store credit to your account (${clauses.join(", ")}). — Halden Trail Support`,
-        idempotency_key: `ticket:${ticketId}:reply`,
-      });
+      const outcome = {
+        status: "deferred" as const,
+        summary: "Approval requested for " + dollars(p.amount) + " (R10).",
+      };
+      this.saveOutcome(p.productId, ticket_id, outcome);
+      return outcome;
     }
+    if (p.requiresApproval && !p.approvalId) throw new Error("Missing approval");
+    // Lost responses replay the original arguments and business key.
+    const step = async (tool: string, args: Record<string, unknown>, idempotency_key: string) => {
+      if (p.confirmed.includes(idempotency_key)) return;
+      const result = await client.call<Record<string, unknown>>(tool, { ...args, idempotency_key });
+      if (
+        result.ok !== true ||
+        (args.amount !== undefined &&
+          (result.amount !== args.amount ||
+            result.order_id !== args.order_id ||
+            result.line_id !== args.line_id))
+      )
+        throw new Error("Unconfirmed " + tool);
+      p.confirmed.push(idempotency_key);
+      this.persistState();
+    };
+    await step(
+      "payments_label",
+      { order_id, line_id: p.lines[0]!.lineId, free: p.labelMode === "free" },
+      p.labelKey,
+    );
+    for (const l of p.lines) {
+      await step(
+        p.action === "refund" ? "payments_refund_line" : "payments_credit_line",
+        {
+          order_id,
+          line_id: l.lineId,
+          amount: wire(l.amount),
+          reason: p.clauses.join(", "),
+          ...(p.action === "credit" ? { customer } : {}),
+        },
+        l.key,
+      );
+    }
+    const text =
+      (p.action === "refund" ? "We refunded " : "We added store credit of ") +
+      dollars(p.amount) +
+      " (" +
+      p.clauses.join(", ") +
+      "). — Halden Trail Support";
+    await step("helpdesk_reply", { ticket_id, text }, prefix + "reply");
+    await step(
+      "helpdesk_set_ticket_status",
+      { ticket_id, status: "solved" },
+      prefix + "status-solved",
+    );
+    p.executed = true;
+    const result = { status: "handled" as const, summary: p.summary };
+    this.saveOutcome(p.productId, ticket_id, result);
+    return result;
+  }
 
-    await client.call("helpdesk_set_ticket_status", {
-      ticket_id: ticketId,
-      status: "solved",
-      idempotency_key: `ticket:${ticketId}:status-solved`,
-    });
+  async reconcile() {
+    const failures: unknown[] = [];
+    for (const p of Object.values(this.plans)) {
+      if (p.executed || (p.requiresApproval && !p.approved && p.approvalId)) continue;
+      const world = this.resolveWorld(p.productId);
+      if (world) {
+        try {
+          await this.resumePlan(new WorldClient(world.mcp_url, world.app_token), p);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, "Unresolved plans");
   }
 
   private saveOutcome(productId: string, ticketId: string, outcome: TicketOutcome): void {
-    const key = `${productId}:${ticketId}`;
+    const key = JSON.stringify([productId, ticketId]);
     const existing = this.ticketOutcomes[key];
 
     // A deferred result must not overwrite a ticket that an approval webhook
@@ -1189,37 +1178,49 @@ export class ProductionApp {
       throw new Error("Production app state file is not valid.");
     }
 
-    if (
-      parsed.pending_approvals &&
-      typeof parsed.pending_approvals === "object" &&
-      !Array.isArray(parsed.pending_approvals)
-    ) {
-      this.pendingApprovals = parsed.pending_approvals;
+    if (parsed.version !== STATE_VERSION)
+      throw new Error("Quarantine incompatible application state");
+    this.replacements = z
+      .record(
+        z.string(),
+        z.object({
+          order: z.string(),
+          line: z.string(),
+          key: z.string(),
+          version: z.string(),
+          status: z.enum(["pending", "shipped", "out_of_stock"]),
+        }),
+      )
+      .parse(parsed.replacements);
+    this.plans = z.record(z.string(), planSchema).parse(parsed.plans);
+    for (const [key, p] of Object.entries(this.plans)) {
+      if (
+        key !== JSON.stringify([p.productId, p.ticketId]) ||
+        (p.approvalId && this.pendingApprovals[p.approvalId])
+      )
+        throw new Error("Invalid persisted plan");
+      if (p.approvalId) this.pendingApprovals[p.approvalId] = p;
     }
-
-    if (
-      parsed.ticket_outcomes &&
-      typeof parsed.ticket_outcomes === "object" &&
-      !Array.isArray(parsed.ticket_outcomes)
-    ) {
-      this.ticketOutcomes = parsed.ticket_outcomes;
-    }
-
-    if (isStringArray(parsed.processed_webhook_ids)) {
-      this.processedWebhookIds = parsed.processed_webhook_ids;
-    }
-
-    if (isStringArray(parsed.processed_event_keys)) {
-      this.processedEventKeys = parsed.processed_event_keys;
-    }
-
-    if (
-      parsed.refund_settlements &&
-      typeof parsed.refund_settlements === "object" &&
-      !Array.isArray(parsed.refund_settlements)
-    ) {
-      this.refundSettlements = parsed.refund_settlements;
-    }
+    this.ticketOutcomes = z
+      .record(
+        z.string(),
+        z.object({ status: z.enum(["handled", "deferred", "rejected"]), summary: z.string() }),
+      )
+      .parse(parsed.ticket_outcomes);
+    this.processedWebhookIds = z.array(z.string()).parse(parsed.processed_webhook_ids);
+    this.processedEventKeys = z.array(z.string()).parse(parsed.processed_event_keys);
+    this.refundSettlements = z
+      .record(
+        z.string(),
+        z.object({
+          refund_id: z.string(),
+          order_id: z.string(),
+          status: z.string(),
+          amount: z.number(),
+          received_at: z.string(),
+        }),
+      )
+      .parse(parsed.refund_settlements);
   }
 
   private persistState(): void {
@@ -1227,7 +1228,8 @@ export class ProductionApp {
 
     const state: AppStateFile = {
       version: STATE_VERSION,
-      pending_approvals: this.pendingApprovals,
+      replacements: this.replacements,
+      plans: this.plans,
       ticket_outcomes: this.ticketOutcomes,
       processed_webhook_ids: this.processedWebhookIds,
       processed_event_keys: this.processedEventKeys,
@@ -1235,7 +1237,7 @@ export class ProductionApp {
     };
     const text = JSON.stringify(state, null, 2);
     const tempPath = `${this.statePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tempPath, text, "utf8");
+    fs.writeFileSync(tempPath, text, { mode: 0o600 });
     fs.renameSync(tempPath, this.statePath);
   }
 }

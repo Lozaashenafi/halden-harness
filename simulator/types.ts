@@ -33,6 +33,8 @@ export type WorldOrder = {
   gift: boolean;
   delivered_at: string;
   shipping_fee: number;
+  customer_id?: string;
+  shipping_used?: number;
   open_dispute: boolean;
   lines: WorldOrderLine[];
   already_refunded?: number;

@@ -147,7 +147,10 @@ export class RelayMcpClient {
 
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<any> {
     const client = await this.ensureClient();
-    return client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: args });
+    if (result?.isError || (extractPayload(result) as { ok?: boolean })?.ok === false)
+      throw new Error("Relay operation failed: " + name);
+    return result;
   }
 
   async inboxNext(waitS?: number): Promise<RelayItem | null> {

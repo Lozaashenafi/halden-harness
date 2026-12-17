@@ -1,13 +1,9 @@
-import { createHash } from "node:crypto";
+import { TemporaryFailure } from "./world-client.js";
 import fs from "node:fs";
 import path from "node:path";
-import { REPO_URL } from "../contract/tools.js";
+
 import type { OrderInput, OrderProcessor, OrderProcessorContext } from "../types/order.js";
-import type {
-  WorldBuildCompleteResult,
-  WorldChangeLiveResult,
-  WorldView,
-} from "../types/world.js";
+import type { WorldBuildCompleteResult, WorldChangeLiveResult, WorldView } from "../types/world.js";
 import { WorldClient, WorldToolError } from "./world-client.js";
 import {
   LiveProductStore,
@@ -63,6 +59,9 @@ function isWorkflowProgress(value: unknown): value is WorkflowProgress {
     Boolean(progress.steps) &&
     typeof progress.steps === "object" &&
     !Array.isArray(progress.steps) &&
+    Object.values(progress.steps).every(
+      (t) => typeof t === "string" && Number.isFinite(Date.parse(t)),
+    ) &&
     typeof progress.updated_at === "string"
   );
 }
@@ -86,6 +85,7 @@ export class ProductionWorkflowStore {
 
     if (
       !parsed ||
+      parsed.version !== STORE_VERSION ||
       typeof parsed.orders !== "object" ||
       parsed.orders === null ||
       Array.isArray(parsed.orders)
@@ -96,7 +96,7 @@ export class ProductionWorkflowStore {
     for (const [orderId, progress] of Object.entries(parsed.orders)) {
       if (isWorkflowProgress(progress) && progress.order_id === orderId) {
         this.records.set(orderId, progress);
-      }
+      } else throw new Error("Invalid workflow record");
     }
   }
 
@@ -111,6 +111,12 @@ export class ProductionWorkflowStore {
       steps: {},
       updated_at: new Date().toISOString(),
     };
+  }
+
+  needsReconciliation() {
+    return [...this.records.values()].some(
+      ({ steps }) => steps.report_pending && !steps.change_live_reported && !steps.report_rejected,
+    );
   }
 
   hasStep(orderId: string, step: string): boolean {
@@ -144,7 +150,7 @@ export class ProductionWorkflowStore {
     };
     const text = JSON.stringify(store, null, 2);
     const tempPath = `${this.storePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tempPath, text, "utf8");
+    fs.writeFileSync(tempPath, text, { mode: 0o600 });
     fs.renameSync(tempPath, this.storePath);
   }
 }
@@ -198,33 +204,11 @@ function discoveryQuestions(
   return result;
 }
 
-function releaseRecord(
-  order: OrderInput,
-  productId: string,
-  version: string,
-  policy: PolicyConfig,
-): {
-  version: string;
-  product_id: string;
-  repo_url: string;
-  commit_sha: string;
-  image_digest: string;
-  notes: string;
-} {
-  const fingerprint = createHash("sha256")
-    .update(`${order.order_id}|${productId}|${version}|${JSON.stringify(policy)}`)
-    .digest("hex");
-
+function releaseRecord(product_id: string, version: string) {
   return {
+    product_id,
     version,
-    product_id: productId,
-    repo_url: REPO_URL,
-    commit_sha: fingerprint.slice(0, 40),
-    image_digest: `sha256:${fingerprint}`,
-    notes:
-      order.kind === "new_product"
-        ? `Production workflow build for order ${order.order_id}.`
-        : `Production workflow change for order ${order.order_id}.`,
+    notes: "Prebuilt Halden policy configuration. No generated artifacts or independent examiner.",
   };
 }
 
@@ -244,11 +228,7 @@ function assertBuildComplete(
   }
 }
 
-function assertChangeLive(
-  result: WorldChangeLiveResult,
-  orderId: string,
-  version: string,
-): void {
+function assertChangeLive(result: WorldChangeLiveResult, orderId: string, version: string): void {
   if (!result || result.order_id !== orderId || result.version !== version) {
     throw new Error("report_change_live did not confirm the live version.");
   }
@@ -266,8 +246,7 @@ export function createProductionOrderProcessor(
   options: ProductionOrderProcessorOptions,
 ): OrderProcessor {
   const products = options.products ?? new LiveProductStore({ storageDir: options.storageDir });
-  const workflow =
-    options.workflowStore ?? new ProductionWorkflowStore(options.storageDir);
+  const workflow = options.workflowStore ?? new ProductionWorkflowStore(options.storageDir);
 
   return async (order, context) => {
     const { updateStatus } = context;
@@ -296,6 +275,7 @@ async function discover(
 
   if (!workflow.hasStep(order.order_id, "view")) {
     view = await factory.view<WorldView>();
+    if (!Array.isArray(view.people)) throw new Error("Invalid world view");
     progress = workflow.markStep(order.order_id, "view", { view });
   }
 
@@ -336,7 +316,7 @@ async function processNewProduct(
   updateStatus({
     state: "building",
     stage: "implement",
-    note: "Building version 1.0.0 from the discovered rules.",
+    note: "Configuring the prebuilt Halden application.",
   });
 
   let progress = workflow.get(order.order_id);
@@ -354,7 +334,7 @@ async function processNewProduct(
   updateStatus({
     state: "testing",
     stage: "evaluate",
-    note: "Checking the policy and practice copy.",
+    note: "Validated configuration. Resetting practice services.",
   });
 
   if (!workflow.hasStep(order.order_id, "practice_reset")) {
@@ -368,8 +348,10 @@ async function processNewProduct(
     note: `Deploying version ${version}.`,
   });
 
+  // The shift may deliver traffic before the acknowledgement reaches us.
+  products.activateVersion(productId, version);
   if (!workflow.hasStep(order.order_id, "build_complete")) {
-    const release = releaseRecord(order, productId, version, policy);
+    const release = releaseRecord(productId, version);
     const result = await factory.call<WorldBuildCompleteResult>("mark_build_complete", {
       order_id: order.order_id,
       release,
@@ -384,7 +366,6 @@ async function processNewProduct(
   }
 
   if (!workflow.hasStep(order.order_id, "live_activated")) {
-    products.activateVersion(productId, version);
     workflow.markStep(order.order_id, "live_activated", {
       product_id: productId,
       version,
@@ -450,13 +431,13 @@ async function processChangeOrder(
   updateStatus({
     state: "building",
     stage: "implement",
-    note: `Building version ${version}. Version ${liveBefore} stays live.`,
+    note: `Configuring version ${version}. Version ${liveBefore} stays live.`,
   });
 
   updateStatus({
     state: "testing",
     stage: "evaluate",
-    note: `Testing version ${version} against the practice copy.`,
+    note: `Validated configuration ${version}. Resetting practice services.`,
   });
 
   if (!workflow.hasStep(order.order_id, "practice_reset")) {
@@ -467,29 +448,41 @@ async function processChangeOrder(
   updateStatus({
     state: "deploying",
     stage: "deploy",
-    note: `Starting version ${version} beside the live version.`,
+    note: `Starting version ${version} as a policy configuration.`,
   });
 
   if (!workflow.hasStep(order.order_id, "change_live_reported")) {
+    if (workflow.hasStep(order.order_id, "report_pending"))
+      throw new Error("Unconfirmed change report requires reconciliation");
+    workflow.markStep(order.order_id, "report_pending");
     products.activateVersion(productId, version);
 
-    const release = releaseRecord(order, productId, version, policy);
+    const release = releaseRecord(productId, version);
     const rollbackVersion = progress.previous_version ?? liveBefore;
     try {
       const result = await factory.call<WorldChangeLiveResult>("report_change_live", {
         order_id: order.order_id,
         version,
-        commit_sha: release.commit_sha,
       });
       assertChangeLive(result, order.order_id, version);
     } catch (error) {
-      // The new version did not become live. Restore the old version.
+      if (
+        error instanceof TemporaryFailure ||
+        !(error instanceof WorldToolError) ||
+        !["forbidden", "invalid_input", "build_not_complete", "http_403", "http_401"].includes(
+          error.code,
+        )
+      ) {
+        workflow.markStep(order.order_id, "report_uncertain");
+        throw new Error("Change report uncertain. Reconcile before further changes.");
+      }
       try {
         if (products.getLiveVersion(productId) === version) {
           products.activateVersion(productId, rollbackVersion);
         }
+        workflow.markStep(order.order_id, "report_rejected");
       } catch {
-        // Keep the original error.
+        throw new Error("Rollback uncertain. Reconcile before further changes.");
       }
 
       if (error instanceof WorldToolError) {

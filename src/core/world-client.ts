@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+export const operationDeadline = new AsyncLocalStorage<number>();
 /**
  * Production MCP client for the Factory world tools.
  *
@@ -17,6 +19,15 @@ export class WorldToolError extends Error {
   }
 }
 
+export class TemporaryFailure extends WorldToolError {
+  constructor(
+    code: string,
+    readonly retryAfter = 0,
+  ) {
+    super(code);
+  }
+}
+
 type JsonRpcResponse = {
   jsonrpc?: string;
   id?: unknown;
@@ -33,6 +44,9 @@ export type WorldCallOptions = {
   attempts?: number;
   /** Delay between transient retries in milliseconds. Default 50. */
   retryDelayMs?: number;
+  timeoutMs?: number;
+  deadline?: number;
+  sleep?: (ms: number) => Promise<void>;
 };
 
 function wait(ms: number): Promise<void> {
@@ -78,7 +92,8 @@ function parseJsonRpcResponse(
     }
 
     const match = messages.find((message) => message.id === expectedId);
-    return match ?? messages[messages.length - 1]!;
+    if (!match) throw new WorldToolError("unexpected_response");
+    return match;
   }
 
   try {
@@ -88,48 +103,42 @@ function parseJsonRpcResponse(
   }
 }
 
-function extractResultText(response: JsonRpcResponse): string {
-  if (response.error) {
+function decode(response: JsonRpcResponse, id: number): unknown {
+  if (!response || response.id !== id || response.jsonrpc !== "2.0" || response.error)
+    throw new WorldToolError("jsonrpc_error");
+  const result = response.result;
+  if (
+    !result ||
+    typeof result !== "object" ||
+    (result.isError !== undefined && typeof result.isError !== "boolean")
+  )
+    throw new WorldToolError("missing_result");
+  let value = result.structuredContent;
+  if (value === undefined) {
+    if (!Array.isArray(result.content)) throw new WorldToolError("invalid_tool_result");
+    const part = result.content.find((p) => p?.type === "text");
+    try {
+      value = JSON.parse(part?.text ?? "");
+    } catch {
+      throw new WorldToolError(result.isError ? "tool_error" : "invalid_tool_result");
+    }
+  }
+  if (!value || typeof value !== "object") throw new WorldToolError("invalid_tool_result");
+  const record = value as Record<string, unknown>;
+  if (result.isError || record.ok === false || record.error) {
+    const error = record.error;
+    const code = typeof error === "string" ? error : (error as { code?: unknown })?.code;
     throw new WorldToolError(
-      "jsonrpc_error",
-      `JSON-RPC error ${String(response.error.code ?? "")}: ${response.error.message ?? "unknown"}`,
+      typeof code === "string" && /^[a-z_]{1,60}$/.test(code) ? code : "tool_error",
     );
   }
-
-  const result = response.result;
-  if (!result) {
-    throw new WorldToolError("missing_result", "World response has no result.");
+  if ("ok" in record && typeof record.ok !== "boolean")
+    throw new WorldToolError("invalid_envelope");
+  if (record.ok === true && "data" in record) {
+    if (!record.data || typeof record.data !== "object") throw new WorldToolError("invalid_data");
+    return record.data;
   }
-
-  const first = result.content?.[0];
-  const text = first && first.type === "text" ? first.text : undefined;
-
-  if (result.isError === true) {
-    let code = "tool_error";
-    let message = typeof text === "string" ? text : code;
-
-    if (typeof text === "string") {
-      try {
-        const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
-        if (typeof parsed.error === "string" && parsed.error.length > 0) {
-          code = parsed.error;
-        }
-        if (typeof parsed.message === "string" && parsed.message.length > 0) {
-          message = parsed.message;
-        }
-      } catch {
-        // Keep the raw text as the message.
-      }
-    }
-
-    throw new WorldToolError(code, message);
-  }
-
-  if (typeof text !== "string") {
-    throw new WorldToolError("missing_text_content", "World tool result has no text content.");
-  }
-
-  return text;
+  return value;
 }
 
 export class WorldClient {
@@ -138,7 +147,12 @@ export class WorldClient {
   private readonly fetchImpl: typeof fetch;
   private nextId = 0;
 
-  constructor(mcpUrl: string, token: string, fetchImpl: typeof fetch = fetch) {
+  constructor(
+    mcpUrl: string,
+    token: string,
+    fetchImpl: typeof fetch = fetch,
+    private readonly defaults: WorldCallOptions = {},
+  ) {
     if (mcpUrl.trim().length === 0) {
       throw new Error("World MCP URL is required.");
     }
@@ -156,27 +170,50 @@ export class WorldClient {
     args: Record<string, unknown> = {},
     options: WorldCallOptions = {},
   ): Promise<T> {
-    const attempts = Math.max(1, Math.min(5, options.attempts ?? 3));
-    const retryDelayMs = Math.max(0, options.retryDelayMs ?? 50);
-    let lastError: unknown;
-
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const opts = { ...this.defaults, ...options };
+    const deadline = Math.min(
+      operationDeadline.getStore() ?? Infinity,
+      opts.deadline ?? Infinity,
+      Date.now() + 30000,
+    );
+    const safe =
+      !!args.idempotency_key ||
+      /^(view|payments_get_order|payments_find_orders|helpdesk_customer_returns|helpdesk_get_ticket)$/.test(
+        name,
+      );
+    const attempts = safe
+      ? Math.min(5, Math.max(1, Number.isInteger(opts.attempts) ? opts.attempts! : 3))
+      : 1;
+    for (let i = 0; ; i++) {
+      const remaining = Math.min(deadline - Date.now(), opts.timeoutMs ?? 8000);
+      if (!(remaining > 0)) throw new TemporaryFailure("deadline_exceeded");
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        return await this.callOnce<T>(name, args);
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new TemporaryFailure("timeout"));
+          }, remaining);
+        });
+        const value = await Promise.race([timeout, this.callOnce(name, args, controller.signal)]);
+        return value as T;
       } catch (error) {
-        lastError = error;
         const transient =
-          error instanceof WorldToolError && error.code === "service_unavailable";
-
-        if (!transient || attempt === attempts) {
-          throw error;
-        }
-
-        await wait(retryDelayMs * attempt);
+          error instanceof TemporaryFailure ||
+          (error instanceof WorldToolError &&
+            ["service_unavailable", "rate_limited"].includes(error.code));
+        if (!transient || i + 1 >= attempts) throw error;
+        const delay = Math.max(
+          error instanceof TemporaryFailure ? error.retryAfter : 0,
+          Math.ceil((opts.retryDelayMs ?? 50) * 2 ** i * (1 + Math.random())),
+        );
+        if (Date.now() + delay >= deadline) throw error;
+        await (opts.sleep ?? wait)(delay);
+      } finally {
+        clearTimeout(timer);
       }
     }
-
-    throw lastError instanceof Error ? lastError : new Error("World call failed.");
   }
 
   async view<T = unknown>(): Promise<T> {
@@ -187,7 +224,11 @@ export class WorldClient {
     return this.call<T>("ask_person", { persona_id: personaId, question });
   }
 
-  private async callOnce<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  private async callOnce(
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<unknown> {
     this.nextId += 1;
     const requestId = this.nextId;
     const body = JSON.stringify({
@@ -198,9 +239,12 @@ export class WorldClient {
     });
 
     let response: Response;
+    let text: string;
     try {
       response = await this.fetchImpl(this.mcpUrl, {
         method: "POST",
+        signal,
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
@@ -208,76 +252,23 @@ export class WorldClient {
         },
         body,
       });
-    } catch (error) {
-      const reason = error instanceof Error ? error.name : "network error";
-      throw new WorldToolError("network_error", `World request failed: ${reason}`);
+      text = await response.text();
+    } catch {
+      throw new TemporaryFailure(signal.aborted ? "timeout" : "network_error");
     }
-
-    const text = await response.text();
-
     if (!response.ok) {
-      let code = "http_error";
-      try {
-        const parsed = JSON.parse(text) as { error?: unknown };
-        if (typeof parsed.error === "string" && parsed.error.length > 0) {
-          code = parsed.error;
-        }
-      } catch {
-        // Keep the generic HTTP code.
+      if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+        const raw = response.headers.get("retry-after") ?? "0";
+        const delay = Number.isFinite(Number(raw))
+          ? Number(raw) * 1000
+          : Date.parse(raw) - Date.now();
+        throw new TemporaryFailure("http_" + response.status, Number.isFinite(delay) ? delay : 0);
       }
-      throw new WorldToolError(code, `World HTTP ${response.status}`);
+      throw new WorldToolError("http_" + response.status);
     }
-
-    const envelope = parseJsonRpcResponse(
-      text,
-      response.headers.get("content-type") ?? "",
+    return decode(
+      parseJsonRpcResponse(text, response.headers.get("content-type") ?? "", requestId),
       requestId,
     );
-    const resultText = extractResultText(envelope);
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(resultText) as unknown;
-    } catch {
-      throw new WorldToolError("invalid_tool_result", "World tool result is not valid JSON.");
-    }
-
-    // Sim Hours wraps successful Factory tool values in a transport
-    // envelope: { ok, data, error, grade }. Return the tool's data so
-    // callers see the documented view/order/release shapes.
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      typeof (parsed as Record<string, unknown>).ok === "boolean" &&
-      "data" in (parsed as Record<string, unknown>)
-    ) {
-      const wrapper = parsed as {
-        ok: boolean;
-        data: unknown;
-        error?: unknown;
-      };
-
-      if (!wrapper.ok) {
-        const failure = wrapper.error;
-        const failureRecord =
-          failure && typeof failure === "object"
-            ? (failure as Record<string, unknown>)
-            : undefined;
-        const code =
-          typeof failureRecord?.code === "string" ? failureRecord.code : "tool_error";
-        const message =
-          typeof failureRecord?.message === "string"
-            ? failureRecord.message
-            : typeof failure === "string"
-              ? failure
-              : "World tool call failed.";
-        throw new WorldToolError(code, message);
-      }
-
-      return wrapper.data as T;
-    }
-
-    return parsed as T;
   }
 }

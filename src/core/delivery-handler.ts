@@ -25,15 +25,10 @@ export type DeliveryManagerOptions = {
   now?: () => Date;
 };
 
-const VALID_STATUSES: readonly DeliverStatus[] = [
-  "handled",
-  "deferred",
-  "rejected",
-];
+const VALID_STATUSES: readonly DeliverStatus[] = ["handled", "deferred", "rejected"];
 
 function safeSummary(error: unknown, fallback: string): string {
-  const raw =
-    error instanceof Error && error.message.length > 0 ? error.message : fallback;
+  const raw = error instanceof Error && error.message.length > 0 ? error.message : fallback;
   const singleLine = raw.replace(/\s+/g, " ").trim();
 
   if (singleLine.length === 0) {
@@ -204,16 +199,13 @@ export class DeliveryManager {
     const text = fs.readFileSync(this.storePath, "utf8");
     const parsed = JSON.parse(text) as Partial<DeliveryStoreFile>;
 
-    if (!parsed || !Array.isArray(parsed.deliveries)) {
+    if (!parsed || parsed.version !== STORE_VERSION || !Array.isArray(parsed.deliveries)) {
       throw new Error("Delivery store file is not valid.");
     }
 
     for (const record of parsed.deliveries) {
-      if (
-        !isValidDeliveryRecord(record) ||
-        this.records.has(record.result.request_id)
-      ) {
-        continue;
+      if (!isValidDeliveryRecord(record) || this.records.has(record.result.request_id)) {
+        throw new Error("Invalid or duplicate persisted record");
       }
 
       this.records.set(record.result.request_id, record);
@@ -230,7 +222,7 @@ export class DeliveryManager {
     const text = JSON.stringify(store, null, 2);
     const tempPath = `${this.storePath}.${process.pid}.tmp`;
 
-    fs.writeFileSync(tempPath, text, "utf8");
+    fs.writeFileSync(tempPath, text, { mode: 0o600 });
     fs.renameSync(tempPath, this.storePath);
   }
 

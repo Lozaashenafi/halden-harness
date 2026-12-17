@@ -24,6 +24,7 @@ export type OrderManagerOptions = {
   storageDir: string;
   processor?: OrderProcessor;
   resumePending?: boolean;
+  runId?: string;
 };
 
 const VALID_STATES: readonly OrderState[] = [
@@ -42,9 +43,7 @@ const VALID_STATES: readonly OrderState[] = [
  */
 function safeErrorMessage(error: unknown): string {
   const raw =
-    error instanceof Error && error.message.length > 0
-      ? error.message
-      : "Order processing failed.";
+    error instanceof Error && error.message.length > 0 ? error.message : "Order processing failed.";
   const singleLine = raw.replace(/\s+/g, " ").trim();
 
   if (singleLine.length === 0) {
@@ -77,6 +76,13 @@ function isValidOrderRecord(value: unknown): value is OrderRecord {
     typeof order.request_text !== "string" ||
     !order.world ||
     typeof order.world !== "object" ||
+    ![
+      order.world.mcp_url,
+      order.world.factory_token,
+      order.world.app_token,
+      order.world.expires_at,
+    ].every((v) => typeof v === "string" && v.length > 0) ||
+    record.product_id !== (order.product_id ?? order.order_id) ||
     typeof order.virtual_now !== "string"
   ) {
     return false;
@@ -116,6 +122,9 @@ export class OrderManager {
     this.storePath = path.join(this.storageDir, STORE_FILE_NAME);
     this.processor = options.processor ?? (async () => {});
     this.load();
+    for (const r of this.ordersByOrderId.values()) {
+      if (options.runId && r.order.run_id !== options.runId) throw new Error("Order run mismatch");
+    }
 
     if (options.resumePending ?? true) {
       for (const record of this.ordersByOrderId.values()) {
@@ -133,10 +142,8 @@ export class OrderManager {
   submitOrder(input: OrderInput): SubmitOrderResult {
     const existing = this.ordersByOrderId.get(input.order_id);
 
-    // Sim Hours can reuse an order_id in a later run. Idempotency applies
-    // within one run; a later run carries fresh world credentials and must be
-    // processed as a new order instead of replaying a stale acknowledgment.
-    if (existing && existing.order.run_id === input.run_id) {
+    // Manager lifetime is scoped to a single run.
+    if (existing) {
       return { ...existing.acknowledgment };
     }
 
@@ -169,6 +176,22 @@ export class OrderManager {
     this.schedule(order.order_id);
 
     return { ...acknowledgment };
+  }
+
+  canChange(product: string) {
+    const records = [...this.ordersByOrderId.values()].filter((r) => r.product_id === product);
+    return (
+      records.some((r) => r.state === "live") &&
+      records.every(
+        (r) => r.state === "live" || (r.state === "failed" && !/reconcil/i.test(r.note ?? "")),
+      )
+    );
+  }
+
+  canServe(product: string) {
+    return [...this.ordersByOrderId.values()].some(
+      (r) => r.product_id === product && (r.state === "live" || r.state === "deploying"),
+    );
   }
 
   getOrder(orderId: string): OrderRecord | undefined {
@@ -252,15 +275,8 @@ export class OrderManager {
     });
   }
 
-  private applyStatusUpdate(
-    orderId: string,
-    record: OrderRecord,
-    update: OrderStatusUpdate,
-  ): void {
-    if (
-      this.ordersByOrderId.get(orderId) !== record ||
-      !this.processingIds.has(orderId)
-    ) {
+  private applyStatusUpdate(orderId: string, record: OrderRecord, update: OrderStatusUpdate): void {
+    if (this.ordersByOrderId.get(orderId) !== record || !this.processingIds.has(orderId)) {
       return;
     }
 
@@ -342,19 +358,19 @@ export class OrderManager {
     const text = fs.readFileSync(this.storePath, "utf8");
     const parsed = JSON.parse(text) as Partial<OrderStoreFile>;
 
-    if (!parsed || !Array.isArray(parsed.orders)) {
+    if (!parsed || parsed.version !== STORE_VERSION || !Array.isArray(parsed.orders)) {
       throw new Error("Order store file is not valid.");
     }
 
     for (const record of parsed.orders) {
       if (!isValidOrderRecord(record)) {
-        continue;
+        throw new Error("Invalid or duplicate persisted record");
       }
 
       const orderId = record.order.order_id;
 
       if (this.ordersByOrderId.has(orderId)) {
-        continue;
+        throw new Error("Invalid or duplicate persisted record");
       }
 
       this.ordersByOrderId.set(orderId, record);
@@ -371,7 +387,7 @@ export class OrderManager {
     const text = JSON.stringify(store, null, 2);
     const tempPath = `${this.storePath}.${process.pid}.tmp`;
 
-    fs.writeFileSync(tempPath, text, "utf8");
+    fs.writeFileSync(tempPath, text, { mode: 0o600 });
     fs.renameSync(tempPath, this.storePath);
   }
 

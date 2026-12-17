@@ -1,17 +1,16 @@
+import {
+  createProductionRuntime,
+  storageRoot,
+  type ProductionRuntime,
+} from "./core/production-runtime.js";
+import path from "node:path";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import {
-  checkWebhookSignature,
-  decodeSigningSecret,
-  getWebhookId,
-} from "./auth.js";
+import { checkWebhookSignature, decodeSigningSecret, getWebhookId } from "./auth.js";
 import { HARNESS_NAME, HARNESS_VERSION } from "./contract/tools.js";
 import { DeliveryManager } from "./core/delivery-handler.js";
 import { OrderManager } from "./core/order-manager.js";
-import {
-  WebhookIdempotencyStore,
-  type CachedWebhookResponse,
-} from "./core/webhook-idempotency.js";
+import { WebhookIdempotencyStore, type CachedWebhookResponse } from "./core/webhook-idempotency.js";
 import { createHarnessMcpServer } from "./services/mcp-server.js";
 
 export type ServerConfig = {
@@ -21,6 +20,7 @@ export type ServerConfig = {
   signingSecret: string;
   maxSignatureAgeSeconds: number;
   ordersDir?: string;
+  runtime?: ProductionRuntime;
   orderManager?: OrderManager;
   deliveryManager?: DeliveryManager;
   webhookIdempotencyStore?: WebhookIdempotencyStore;
@@ -28,7 +28,6 @@ export type ServerConfig = {
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_MAX_SIGNATURE_AGE_SECONDS = 300;
-const DEFAULT_ORDERS_DIR = "data/orders";
 
 class HttpError extends Error {
   status: number;
@@ -117,8 +116,7 @@ function captureResponse(res: ServerResponse): ResponseCapture {
 
   const collect = (chunk: unknown, encoding?: unknown): void => {
     if (typeof chunk === "string") {
-      const enc =
-        typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8";
+      const enc = typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8";
       chunks.push(Buffer.from(chunk, enc));
       return;
     }
@@ -148,10 +146,7 @@ function captureResponse(res: ServerResponse): ResponseCapture {
     if (typeof args[0] !== "function") {
       collect(args[0], args[1]);
     }
-    return (originalEnd as (...inner: unknown[]) => ServerResponse).apply(
-      this,
-      args,
-    );
+    return (originalEnd as (...inner: unknown[]) => ServerResponse).apply(this, args);
   } as ServerResponse["end"];
 
   const finished = new Promise<CachedWebhookResponse | undefined>((resolve) => {
@@ -193,10 +188,7 @@ function captureResponse(res: ServerResponse): ResponseCapture {
   return { finished };
 }
 
-function sendCachedResponse(
-  res: ServerResponse,
-  cached: CachedWebhookResponse,
-): void {
+function sendCachedResponse(res: ServerResponse, cached: CachedWebhookResponse): void {
   const body = Buffer.from(cached.bodyBase64, "base64");
   const headers: Record<string, string> = { ...cached.headers };
 
@@ -216,8 +208,8 @@ async function handleMcpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   parsedBody: unknown,
-  orderManager: OrderManager,
-  deliveryManager: DeliveryManager,
+  orderManager: Pick<OrderManager, "submitOrder" | "getOrderStatus">,
+  deliveryManager: Pick<DeliveryManager, "deliver">,
 ): Promise<void> {
   const server = createHarnessMcpServer(orderManager, deliveryManager);
   const transport = new StreamableHTTPServerTransport({
@@ -237,9 +229,10 @@ async function handleAuthenticatedMcpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   rawBody: Buffer,
-  orderManager: OrderManager,
-  deliveryManager: DeliveryManager,
+  orderManager: Pick<OrderManager, "submitOrder" | "getOrderStatus">,
+  deliveryManager: Pick<DeliveryManager, "deliver">,
   idempotencyStore: WebhookIdempotencyStore,
+  runtime?: ProductionRuntime,
 ): Promise<void> {
   const webhookId = getWebhookId(req.headers);
 
@@ -247,8 +240,14 @@ async function handleAuthenticatedMcpRequest(
     throw new HttpError(401, "missing_webhook_id", "Authentication failed.");
   }
 
+  const parsedBody = parseJsonBody(rawBody);
+  const params = (parsedBody as { params?: { name?: string; arguments?: { run_id?: unknown } } })
+    ?.params;
+  const scope =
+    params?.name === "submit_order" ? params.arguments?.run_id : runtime?.active()?.b.run;
+  const replayId = runtime ? JSON.stringify(["http", scope, webhookId]) : webhookId;
   for (;;) {
-    const claim = idempotencyStore.claim(webhookId);
+    const claim = idempotencyStore.claim(replayId);
 
     if (claim.type === "cached") {
       sendCachedResponse(res, claim.response);
@@ -269,14 +268,7 @@ async function handleAuthenticatedMcpRequest(
     const capture = captureResponse(res);
 
     try {
-      const parsedBody = parseJsonBody(rawBody);
-      await handleMcpRequest(
-        req,
-        res,
-        parsedBody,
-        orderManager,
-        deliveryManager,
-      );
+      await handleMcpRequest(req, res, parsedBody, orderManager, deliveryManager);
       const captured = await capture.finished;
 
       if (captured && captured.status < 500) {
@@ -297,8 +289,8 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   config: ServerConfig,
-  orderManager: OrderManager,
-  deliveryManager: DeliveryManager,
+  orderManager: Pick<OrderManager, "submitOrder" | "getOrderStatus">,
+  deliveryManager: Pick<DeliveryManager, "deliver">,
   idempotencyStore: WebhookIdempotencyStore,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -310,6 +302,35 @@ async function handleRequest(
       name: HARNESS_NAME,
       version: HARNESS_VERSION,
     });
+    return;
+  }
+
+  if (pathname === "/webhooks" && req.method === "POST" && config.runtime) {
+    const ctx = config.runtime.active();
+    const secret = ctx?.orders.getWorldForProduct(ctx.b.product)?.webhook_secret;
+    const raw = await readRawBody(req);
+    if (
+      !ctx ||
+      !secret ||
+      checkWebhookSignature(req.headers, raw, {
+        signingSecret: secret,
+        maxSignatureAgeSeconds: config.maxSignatureAgeSeconds,
+      })
+    )
+      throw new HttpError(401, "unauthorized", "Authentication failed.");
+    const body = parseJsonBody(raw) as { type?: string; data?: unknown; run_id?: string };
+    if (
+      (body.run_id !== undefined && body.run_id !== ctx.b.run) ||
+      !config.runtime.uniqueWebhookSecret(secret)
+    )
+      throw new HttpError(409, "unbound", "Ambiguous webhook binding.");
+    const result = await config.runtime.handleWebhook({
+      runId: ctx.b.run,
+      webhookId: getWebhookId(req.headers),
+      type: body.type,
+      data: body.data,
+    });
+    sendJson(res, 200, result);
     return;
   }
 
@@ -326,11 +347,7 @@ async function handleRequest(
 
     const contentType = (req.headers["content-type"] ?? "").toLowerCase();
     if (!contentType.includes("application/json")) {
-      throw new HttpError(
-        415,
-        "unsupported_media_type",
-        "Content-Type must be application/json.",
-      );
+      throw new HttpError(415, "unsupported_media_type", "Content-Type must be application/json.");
     }
 
     const rawBody = await readRawBody(req);
@@ -340,11 +357,7 @@ async function handleRequest(
     });
 
     if (signatureFailure) {
-      throw new HttpError(
-        signatureFailure.status,
-        signatureFailure.code,
-        "Authentication failed.",
-      );
+      throw new HttpError(signatureFailure.status, signatureFailure.code, "Authentication failed.");
     }
 
     await handleAuthenticatedMcpRequest(
@@ -354,6 +367,7 @@ async function handleRequest(
       orderManager,
       deliveryManager,
       idempotencyStore,
+      config.runtime,
     );
     return;
   }
@@ -362,57 +376,57 @@ async function handleRequest(
 }
 
 export function createHttpServer(config: ServerConfig): http.Server {
-  const storageDir = config.ordersDir ?? DEFAULT_ORDERS_DIR;
+  const storageDir = config.ordersDir ?? storageRoot();
+  const runtime =
+    config.runtime ??
+    (!config.orderManager && !config.deliveryManager
+      ? createProductionRuntime({ storageDir })
+      : undefined);
+  config = { ...config, runtime };
   const orderManager =
-    config.orderManager ?? new OrderManager({ storageDir });
+    config.orderManager ?? runtime?.orderManager ?? new OrderManager({ storageDir });
   const deliveryManager =
-    config.deliveryManager ?? new DeliveryManager({ storageDir });
+    config.deliveryManager ?? runtime?.deliveryManager ?? new DeliveryManager({ storageDir });
   const idempotencyStore =
     config.webhookIdempotencyStore ??
-    new WebhookIdempotencyStore({ storageDir });
+    new WebhookIdempotencyStore({
+      storageDir: runtime ? path.join(storageDir, "runtime-v1") : storageDir,
+    });
 
   return http.createServer((req, res) => {
-    handleRequest(
-      req,
-      res,
-      config,
-      orderManager,
-      deliveryManager,
-      idempotencyStore,
-    ).catch((error: unknown) => {
-      if (res.headersSent) {
-        res.end();
-        return;
-      }
-
-      if (error instanceof HttpError) {
-        const url = new URL(req.url ?? "/", "http://localhost");
-
-        if (url.pathname === config.mcpPath && error.code === "invalid_json") {
-          sendJson(res, error.status, {
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32700, message: "Parse error" },
-          });
+    handleRequest(req, res, config, orderManager, deliveryManager, idempotencyStore).catch(
+      (error: unknown) => {
+        if (res.headersSent) {
+          res.end();
           return;
         }
 
-        sendJson(
-          res,
-          error.status,
-          { error: error.code },
-          error.header ? { "WWW-Authenticate": error.header } : {},
-        );
-        return;
-      }
+        if (error instanceof HttpError) {
+          const url = new URL(req.url ?? "/", "http://localhost");
 
-      // Log only the error class name. Do not log headers, bodies, or secrets.
-      console.error(
-        "Request failed:",
-        error instanceof Error ? error.name : "unknown error",
-      );
-      sendJson(res, 500, { error: "Internal server error" });
-    });
+          if (url.pathname === config.mcpPath && error.code === "invalid_json") {
+            sendJson(res, error.status, {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32700, message: "Parse error" },
+            });
+            return;
+          }
+
+          sendJson(
+            res,
+            error.status,
+            { error: error.code },
+            error.header ? { "WWW-Authenticate": error.header } : {},
+          );
+          return;
+        }
+
+        // Log only the error class name. Do not log headers, bodies, or secrets.
+        console.error("Request failed:", error instanceof Error ? error.name : "unknown error");
+        sendJson(res, 500, { error: "Internal server error" });
+      },
+    );
   });
 }
 
@@ -441,8 +455,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   decodeSigningSecret(signingSecret);
 
   const ageText =
-    env.SIGNATURE_MAX_AGE_SECONDS?.trim() ||
-    String(DEFAULT_MAX_SIGNATURE_AGE_SECONDS);
+    env.SIGNATURE_MAX_AGE_SECONDS?.trim() || String(DEFAULT_MAX_SIGNATURE_AGE_SECONDS);
   const maxSignatureAgeSeconds = Number(ageText);
 
   if (
@@ -450,12 +463,10 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     maxSignatureAgeSeconds <= 0 ||
     maxSignatureAgeSeconds > 300
   ) {
-    throw new Error(
-      "SIGNATURE_MAX_AGE_SECONDS must be an integer from 1 to 300.",
-    );
+    throw new Error("SIGNATURE_MAX_AGE_SECONDS must be an integer from 1 to 300.");
   }
 
-  const ordersDir = env.ORDERS_DIR?.trim() || DEFAULT_ORDERS_DIR;
+  const ordersDir = storageRoot(env);
 
   return {
     host,
