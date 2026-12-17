@@ -178,10 +178,11 @@ export class OrderManager {
     return { ...acknowledgment };
   }
 
-  canChange(product: string) {
+  canChange(product: string, acceptedMold = false, client?: string) {
     const records = [...this.ordersByOrderId.values()].filter((r) => r.product_id === product);
     return (
-      records.some((r) => r.state === "live") &&
+      (!client || records.every((r) => r.order.client_name === client)) &&
+      (acceptedMold || records.some((r) => r.state === "live")) &&
       records.every(
         (r) => r.state === "live" || (r.state === "failed" && !/reconcil/i.test(r.note ?? "")),
       )

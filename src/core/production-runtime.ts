@@ -1,3 +1,5 @@
+import type { Options } from "../discovery/engine.js";
+import { MoldStore } from "../mold/store.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -34,7 +36,8 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export function createProductionRuntime({
   storageDir = storageRoot(),
   now = Date.now,
-}: { storageDir?: string; now?: () => number } = {}) {
+  discovery,
+}: { storageDir?: string; now?: () => number; discovery?: Options } = {}) {
   const root = path.join(storageDir, "runtime-v1");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const file = path.join(root, "runs.json");
@@ -69,7 +72,14 @@ export function createProductionRuntime({
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const products = new LiveProductStore({ storageDir: dir });
     const workflowStore = new ProductionWorkflowStore(dir);
-    const processor = createProductionOrderProcessor({ storageDir: dir, products, workflowStore });
+    const cancel = new AbortController();
+    const processor = createProductionOrderProcessor({
+      storageDir: dir,
+      products,
+      workflowStore,
+      discovery,
+      signal: cancel.signal,
+    });
     const orders = new OrderManager({
       storageDir: dir,
       runId: b.run,
@@ -85,7 +95,7 @@ export function createProductionRuntime({
       storageDir: dir,
       handler: (i) => app.handleDelivery(i),
     });
-    return { orders, app, deliveries, products, b, workflowStore };
+    return { orders, app, deliveries, products, b, workflowStore, dir, cancel };
   }
   let current = state.active && state.active.expires > now() ? open(state.active) : undefined;
   function active() {
@@ -93,6 +103,7 @@ export function createProductionRuntime({
   }
   function closeRun(run: string) {
     if (state.active?.run !== run) throw new Error("Run is not active");
+    current?.cancel.abort();
     if (current) track(current.orders.waitForIdle());
     save(null);
     current = undefined;
@@ -138,7 +149,14 @@ export function createProductionRuntime({
       current.b.product !== product ||
       (o.kind === "new_product" && current.orders.getWorldForProduct(product)) ||
       (o.kind === "change" &&
-        (!current.orders.canChange(product) || current.workflowStore.needsReconciliation()))
+        (!current.orders.canChange(
+          product,
+          new MoldStore(current.dir, o)
+            .history()
+            .some((m) => m.disposition === "accepted" && m.client === o.client_name),
+          o.client_name,
+        ) ||
+          current.workflowStore.needsReconciliation()))
     )
       return { accepted: false, message: "Invalid product or unresolved release" };
     return current.orders.submitOrder(o);

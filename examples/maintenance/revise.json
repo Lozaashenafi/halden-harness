@@ -1,0 +1,34 @@
+{
+  "runId": "plant-run",
+  "productId": "desk",
+  "orderId": "revise",
+  "records": [
+    {
+      "runId": "plant-run",
+      "productId": "desk",
+      "orderId": "revise",
+      "personaId": "planner-41",
+      "question": "What is the revised inspection interval?",
+      "requirement": "inspection interval",
+      "reason": "Confirm inspection interval with its owner",
+      "priority": "normal",
+      "id": "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1",
+      "sequence": 1,
+      "role": "Maintenance planner",
+      "time": "2026-12-17T20:30:14.426Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Inspect every 7 days."
+    }
+  ],
+  "calls": [
+    {
+      "model": "scripted-fixture",
+      "time": "2026-12-17T20:30:14.420Z"
+    },
+    {
+      "model": "scripted-fixture",
+      "time": "2026-12-17T20:30:14.438Z"
+    }
+  ]
+}

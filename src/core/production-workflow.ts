@@ -1,3 +1,7 @@
+import { discoverAndCompile, type Options } from "../discovery/engine.js";
+import { sanitizer } from "../discovery/conversation-store.js";
+import { ModelFailure } from "../models/provider.js";
+import type { Mold } from "../mold/schema.js";
 import { TemporaryFailure } from "./world-client.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +19,6 @@ import {
 
 const STORE_FILE_NAME = "workflow-progress.json";
 const STORE_VERSION = 1;
-const MAX_QUESTIONS = 12;
 
 export type WorkflowProgress = {
   order_id: string;
@@ -46,6 +49,8 @@ type ProductionOrderProcessorOptions = {
   storageDir: string;
   products?: LiveProductStore;
   workflowStore?: ProductionWorkflowStore;
+  discovery?: Options;
+  signal?: AbortSignal;
 };
 
 function isWorkflowProgress(value: unknown): value is WorkflowProgress {
@@ -155,53 +160,34 @@ export class ProductionWorkflowStore {
   }
 }
 
-function roleQuestion(role: string | undefined): string {
-  const lower = (role ?? "").toLowerCase();
-  if (/(finance|payment|account|billing)/.test(lower)) {
-    return "What are the approval limit, fee rules and refund caps for this request?";
-  }
-  if (/(support|operations|customer|service)/.test(lower)) {
-    return "What return rules, exceptions, success measures and handoff rules should the app use?";
-  }
-  if (/(it|tech|system|engineer|data)/.test(lower)) {
-    return "What systems, errors, approvals and retries should the app use?";
-  }
-  return "What rules, exceptions and approval limits should the app use for this request?";
-}
-
-function discoveryQuestions(
-  people: WorldView["people"],
-): Array<{ step: string; personaId: string; question: string }> {
-  const known: Record<string, string> = {
-    rosa: "What does success mean for the refund desk?",
-    tomas: "What are the approval limit and fee rules?",
-    ivy: "What are the return rules and reply style?",
-    sam: "What systems, errors and approvals should we handle?",
-  };
-
-  const result: Array<{
-    step: string;
-    personaId: string;
-    question: string;
-  }> = [];
-
-  for (const person of people ?? []) {
-    if (result.length >= MAX_QUESTIONS) {
-      break;
-    }
-    if (!person || typeof person.id !== "string" || person.id.trim().length === 0) {
-      continue;
-    }
-    const personaId = person.id.trim();
-    const question = (known[personaId] ?? roleQuestion(person.role)).slice(0, 500);
-    result.push({
-      step: `ask:${personaId}`,
-      personaId,
-      question,
-    });
-  }
-
-  return result;
+// Only a tighter, explicitly confirmed approval limit is safely configurable.
+// A generic candidate never switches an already live application.
+export function compatiblePolicy(m: Mold) {
+  const rule = m.rules[0];
+  const match = rule?.action.match(/^The approval limit is \$(\d+)\.$/);
+  if (
+    m.client !== "Halden Trail" ||
+    !m.completeness.ready ||
+    m.parent ||
+    m.rules.length !== 1 ||
+    rule?.source !== "confirmed" ||
+    rule.requirement.toLowerCase() !== "approval limit" ||
+    !match ||
+    Number(match[1]) > 250 ||
+    m.specification.application.deliveries.some((d) => d.kind !== "ticket.created") ||
+    m.specification.application.schedules.length ||
+    m.services.some(
+      (s) =>
+        ![
+          "helpdesk_get_ticket",
+          "payments_get_order",
+          "payments_refund_line",
+          "teamchat_request_approval",
+        ].includes(s.name),
+    )
+  )
+    throw Error("Mold saved. Unsupported Halden requirements. No deployment.");
+  return { ...createBasePolicy(), approvalLimit: Number(match[1]) };
 }
 
 function releaseRecord(product_id: string, version: string) {
@@ -252,8 +238,44 @@ export function createProductionOrderProcessor(
     const { updateStatus } = context;
     const factory = new WorldClient(order.world.mcp_url, order.world.factory_token);
 
+    const halden =
+      order.client_name.trim() === "Halden Trail" && process.env.HALDEN_COMPAT !== "off";
+    const generic = !halden || !!options.discovery || process.env.DISCOVERY_MODE === "model";
+    let discoveredPolicy: PolicyConfig | undefined;
+    if (generic) {
+      const progress = (note: string) =>
+        updateStatus({ state: "discovering", stage: "analyse", note });
+      let result: Mold;
+      try {
+        result = await discoverAndCompile(order, options.storageDir, factory, {
+          ...options.discovery,
+          signal: AbortSignal.any(
+            [options.signal, options.discovery?.signal].filter((s): s is AbortSignal => !!s),
+          ),
+          progress,
+        });
+      } catch (e) {
+        throw Error(
+          e instanceof ModelFailure
+            ? e.message
+            : "Discovery failed. Inspect local discovery evidence.",
+        );
+      }
+      workflow.markStep(order.order_id, "discovery");
+      if (!result.completeness.ready)
+        throw Error("Blocked mold " + result.version + ". Resolve outstanding discovery risks.");
+      if (result.parent)
+        throw Error(
+          "Candidate mold " + result.version + " saved. Implementation pending. No activation.",
+        );
+      if (!halden)
+        throw Error(
+          "Mold " + result.version + " ready. Implementation requires the next milestone.",
+        );
+      discoveredPolicy = compatiblePolicy(result);
+    }
     if (order.kind === "new_product") {
-      await processNewProduct(order, updateStatus, factory, products, workflow);
+      await processNewProduct(order, updateStatus, factory, products, workflow, discoveredPolicy);
       return;
     }
 
@@ -261,7 +283,7 @@ export function createProductionOrderProcessor(
   };
 }
 
-async function discover(
+async function legacyHaldenInterview(
   order: OrderInput,
   factory: WorldClient,
   workflow: ProductionWorkflowStore,
@@ -274,19 +296,26 @@ async function discover(
   let view = progress.view;
 
   if (!workflow.hasStep(order.order_id, "view")) {
-    view = await factory.view<WorldView>();
+    view = sanitizer(order)(await factory.view<WorldView>()) as WorldView;
     if (!Array.isArray(view.people)) throw new Error("Invalid world view");
     progress = workflow.markStep(order.order_id, "view", { view });
   }
 
   const answers = { ...(progress.answers ?? {}) };
 
-  for (const item of discoveryQuestions(view?.people)) {
+  for (const person of (view?.people ?? []).slice(0, 12)) {
+    const item = {
+      personaId: person.id,
+      step: "ask:" + person.id,
+      question: "Which requirements and exceptions matter for your role in this returns desk?",
+    };
     if (workflow.hasStep(order.order_id, item.step)) {
       continue;
     }
+    workflow.markStep(order.order_id, item.step);
     const reply = await factory.askPerson<{ reply?: string }>(item.personaId, item.question);
-    answers[item.step] = typeof reply?.reply === "string" ? reply.reply : "";
+    answers[item.step] =
+      typeof reply?.reply === "string" ? String(sanitizer(order)(reply.reply)) : "";
     progress = workflow.markStep(order.order_id, item.step, { answers });
   }
 
@@ -302,16 +331,17 @@ async function processNewProduct(
   factory: WorldClient,
   products: LiveProductStore,
   workflow: ProductionWorkflowStore,
+  discoveredPolicy?: PolicyConfig,
 ): Promise<void> {
   const productId = order.product_id ?? order.order_id;
 
   updateStatus({
     state: "discovering",
     stage: "analyse",
-    note: "Asking the client's people questions.",
+    note: discoveredPolicy ? "Using validated approval configuration." : "Legacy Halden interview.",
   });
 
-  await discover(order, factory, workflow);
+  await legacyHaldenInterview(order, factory, workflow);
 
   updateStatus({
     state: "building",
@@ -321,7 +351,7 @@ async function processNewProduct(
 
   let progress = workflow.get(order.order_id);
   const version = progress.version ?? "1.0.0";
-  const policy = progress.policy ?? createBasePolicy();
+  const policy = progress.policy ?? discoveredPolicy ?? createBasePolicy();
   validatePolicyConfig(policy);
 
   products.registerVersion(productId, version, policy);
@@ -376,7 +406,9 @@ async function processNewProduct(
     state: "live",
     stage: "deploy",
     release: version,
-    note: `Released version ${version}.`,
+    note: discoveredPolicy
+      ? `Prebuilt Halden ${version} with confirmed approval limit. Other requirements unverified.`
+      : `Legacy Halden compatibility ${version} is live.`,
   });
   void progress;
 }
@@ -506,7 +538,7 @@ async function processChangeOrder(
     state: "live",
     stage: "deploy",
     release: version,
-    note: `Version ${version} is live.`,
+    note: `Prebuilt Halden configuration ${version} is live.`,
   });
   void progress;
 }

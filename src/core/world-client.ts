@@ -165,6 +165,23 @@ export class WorldClient {
     this.fetchImpl = fetchImpl;
   }
 
+  async listTools() {
+    const tools: unknown[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const result = await this.call<{ tools: unknown[]; nextCursor?: string }>(
+        "tools/list",
+        cursor ? { cursor } : {},
+      );
+      if (!Array.isArray(result.tools)) throw new WorldToolError("invalid_tool_list");
+      tools.push(...result.tools);
+      if (result.nextCursor === undefined) return tools;
+      cursor = result.nextCursor;
+      if (typeof cursor !== "string" || !cursor) throw new WorldToolError("invalid_cursor");
+    }
+    throw new WorldToolError("pagination_limit");
+  }
+
   async call<T = unknown>(
     name: string,
     args: Record<string, unknown> = {},
@@ -177,6 +194,7 @@ export class WorldClient {
       Date.now() + 30000,
     );
     const safe =
+      name === "tools/list" ||
       !!args.idempotency_key ||
       /^(view|payments_get_order|payments_find_orders|helpdesk_customer_returns|helpdesk_get_ticket)$/.test(
         name,
@@ -234,8 +252,9 @@ export class WorldClient {
     const body = JSON.stringify({
       jsonrpc: "2.0",
       id: requestId,
-      method: "tools/call",
-      params: { name, arguments: args },
+      ...(name === "tools/list"
+        ? { method: name, params: args }
+        : { method: "tools/call", params: { name, arguments: args } }),
     });
 
     let response: Response;
@@ -266,9 +285,21 @@ export class WorldClient {
       }
       throw new WorldToolError("http_" + response.status);
     }
-    return decode(
-      parseJsonRpcResponse(text, response.headers.get("content-type") ?? "", requestId),
+    const responseBody = parseJsonRpcResponse(
+      text,
+      response.headers.get("content-type") ?? "",
       requestId,
     );
+    if (name === "tools/list") {
+      if (
+        responseBody?.jsonrpc !== "2.0" ||
+        responseBody.id !== requestId ||
+        responseBody.error ||
+        !responseBody.result
+      )
+        throw new WorldToolError("invalid_tool_list");
+      return responseBody.result;
+    }
+    return decode(responseBody, requestId);
   }
 }

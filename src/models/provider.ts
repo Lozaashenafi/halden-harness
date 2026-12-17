@@ -1,0 +1,49 @@
+import { z } from "zod";
+
+export type Request = { system: string; input: unknown; signal: AbortSignal; timeoutMs: number };
+export const metadata = z.object({
+  requestId: z.string().optional(),
+  inputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+  costUsd: z.number().nonnegative().optional(),
+});
+export interface Provider {
+  readonly model: string;
+  generate(request: Request): Promise<{ output: unknown; meta?: z.infer<typeof metadata> }>;
+}
+export class ModelFailure extends Error {
+  constructor(
+    readonly code: "timeout" | "cancelled" | "invalid" | "transport" | "configuration" | "budget",
+  ) {
+    super("Model " + code);
+  }
+}
+export async function invoke(provider: Provider, request: Request) {
+  if (request.signal.aborted) throw new ModelFailure("cancelled");
+  if (!(request.timeoutMs > 0)) throw new ModelFailure("timeout");
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), Math.ceil(request.timeoutMs));
+  const signal = AbortSignal.any([request.signal, timeout.signal]);
+  let abort!: () => void;
+  try {
+    const stopped = new Promise<never>((_, reject) => {
+      abort = () => reject(new ModelFailure(request.signal.aborted ? "cancelled" : "timeout"));
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    return await Promise.race([stopped, provider.generate({ ...request, signal })]);
+  } catch (e) {
+    if (signal.aborted) throw new ModelFailure(request.signal.aborted ? "cancelled" : "timeout");
+    if (e instanceof ModelFailure) throw e;
+    throw new ModelFailure("transport");
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
+export class ScriptedProvider implements Provider {
+  readonly model = "scripted-fixture";
+  constructor(private script: (input: any) => unknown) {}
+  async generate({ input }: Request) {
+    return { output: await this.script(input) };
+  }
+}

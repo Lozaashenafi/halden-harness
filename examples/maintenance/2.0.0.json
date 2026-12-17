@@ -1,0 +1,306 @@
+{
+  "mold": {
+    "runId": "plant-run",
+    "productId": "desk",
+    "orderId": "revise",
+    "schemaVersion": 1,
+    "version": "2.0.0",
+    "parent": "1.0.0",
+    "client": "North Mill",
+    "request": "Shorten the inspection interval. Ask the planner for the new cadence.",
+    "created": "2026-12-17T20:30:14.445Z",
+    "disposition": "candidate",
+    "context": {
+      "brief": "Keep machines safe",
+      "virtualTime": "2026-01-02T12:00:00Z",
+      "people": [
+        {
+          "id": "watch-9",
+          "role": "Safety lead"
+        },
+        {
+          "id": "planner-41",
+          "role": "Maintenance planner"
+        }
+      ],
+      "tools": [
+        {
+          "name": "plant_assign",
+          "description": "Schedule a technician",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "fault_id": {
+                "type": "string"
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "assigned": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "evidence": [
+      {
+        "runId": "plant-run",
+        "productId": "desk",
+        "orderId": "desk",
+        "personaId": "watch-9",
+        "question": "What must happen if a technician finds exposed wiring?",
+        "requirement": "safety lockout",
+        "reason": "Confirm safety lockout with its owner",
+        "priority": "high",
+        "id": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1",
+        "sequence": 1,
+        "role": "Safety lead",
+        "time": "2026-12-17T20:30:14.345Z",
+        "model": "scripted-fixture",
+        "outcome": "answered",
+        "answer": "Isolate exposed wiring and notify the safety officer. Require their clearance."
+      },
+      {
+        "runId": "plant-run",
+        "productId": "desk",
+        "orderId": "desk",
+        "personaId": "planner-41",
+        "question": "After the safety team says “Isolate exposed wiring and notify the safety officer. Require their clearance.” how often do we inspect cleared machines?",
+        "requirement": "inspection interval",
+        "reason": "Confirm inspection interval with its owner",
+        "priority": "normal",
+        "id": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2",
+        "sequence": 2,
+        "role": "Maintenance planner",
+        "time": "2026-12-17T20:30:14.366Z",
+        "model": "scripted-fixture",
+        "outcome": "answered",
+        "answer": "Inspect every 14 days."
+      },
+      {
+        "runId": "plant-run",
+        "productId": "desk",
+        "orderId": "revise",
+        "personaId": "planner-41",
+        "question": "What is the revised inspection interval?",
+        "requirement": "inspection interval",
+        "reason": "Confirm inspection interval with its owner",
+        "priority": "normal",
+        "id": "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1",
+        "sequence": 1,
+        "role": "Maintenance planner",
+        "time": "2026-12-17T20:30:14.426Z",
+        "model": "scripted-fixture",
+        "outcome": "answered",
+        "answer": "Inspect every 7 days."
+      }
+    ],
+    "specification": {
+      "objective": "Route equipment faults and schedule inspections",
+      "functional": [
+        "Record hazards",
+        "Plan inspections"
+      ],
+      "constraints": [
+        "Use virtual time"
+      ],
+      "services": [
+        {
+          "name": "plant_assign",
+          "purpose": "Dispatch technician",
+          "scope": "app",
+          "behavior": "write",
+          "idempotency": "Use fault ID",
+          "onError": "Retry with original key then escalate"
+        }
+      ],
+      "application": {
+        "deliveries": [
+          {
+            "kind": "machine.fault",
+            "payload": {
+              "type": "object",
+              "required": [
+                "fault_id",
+                "asset"
+              ]
+            },
+            "response": "Assignment or escalation"
+          }
+        ],
+        "schedules": [
+          "Inspect by interval rule"
+        ],
+        "webhooks": [
+          "technician.arrived"
+        ],
+        "state": [
+          "Fault IDs",
+          "Inspection dates"
+        ],
+        "virtualTime": "Use delivery time",
+        "health": "Respond while dispatch is pending"
+      },
+      "verification": {
+        "metrics": [
+          "All reported hazards escalated"
+        ],
+        "acceptance": [
+          "Assign routine work once"
+        ],
+        "coverage": [
+          "Cover every active rule"
+        ],
+        "invariants": [
+          "Never dispatch unsafe equipment"
+        ],
+        "examples": [
+          {
+            "example": "Isolate exposed wiring and notify the safety officer. Require their clearance.",
+            "evidence": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+          }
+        ],
+        "duplicates": [
+          "Replay fault ID"
+        ],
+        "failures": [
+          "Dispatch unavailable"
+        ]
+      },
+      "reason": "Translate the two operating instructions into a maintenance desk",
+      "evidence": [
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1",
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2"
+      ]
+    },
+    "services": [
+      {
+        "name": "plant_assign",
+        "purpose": "Dispatch technician",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Use fault ID",
+        "onError": "Retry with original key then escalate",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "fault_id": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "assigned": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    ],
+    "rules": [
+      {
+        "id": "S1",
+        "requirement": "safety lockout",
+        "condition": "Exposed wiring",
+        "action": "Isolate exposed wiring and notify the safety officer. Require their clearance.",
+        "exceptions": [],
+        "priority": 1,
+        "precedence": "Safety takes precedence over routine work",
+        "approvals": [
+          "Safety officer clearance"
+        ],
+        "escalation": [
+          "Notify safety officer"
+        ],
+        "source": "confirmed",
+        "evidence": [
+          "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+        ],
+        "reason": "Confirm safety lockout with its owner"
+      },
+      {
+        "id": "I1",
+        "requirement": "inspection interval",
+        "condition": "Scheduled inspection due",
+        "action": "Inspect every 7 days.",
+        "exceptions": [],
+        "priority": 2,
+        "precedence": "Safety takes precedence over routine work",
+        "approvals": [],
+        "escalation": [],
+        "source": "confirmed",
+        "evidence": [
+          "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+        ],
+        "reason": "Planner confirmed the requested change"
+      }
+    ],
+    "changes": [
+      {
+        "id": "I1",
+        "type": "modified",
+        "reason": "Planner confirmed the requested change",
+        "evidence": [
+          "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+        ]
+      }
+    ],
+    "decisions": [
+      {
+        "id": "spec",
+        "source": "derived",
+        "requirement": "Route equipment faults and schedule inspections",
+        "reason": "Translate the two operating instructions into a maintenance desk",
+        "evidence": [
+          "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1",
+          "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2"
+        ]
+      },
+      {
+        "id": "1.0.0/rule/S1",
+        "source": "confirmed",
+        "requirement": "safety lockout",
+        "reason": "Confirm safety lockout with its owner",
+        "evidence": [
+          "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+        ]
+      },
+      {
+        "id": "1.0.0/rule/I1",
+        "source": "confirmed",
+        "requirement": "inspection interval",
+        "reason": "Confirm inspection interval with its owner",
+        "evidence": [
+          "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2"
+        ]
+      },
+      {
+        "id": "2.0.0/rule/I1",
+        "source": "confirmed",
+        "requirement": "inspection interval",
+        "reason": "Planner confirmed the requested change",
+        "evidence": [
+          "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+        ]
+      }
+    ],
+    "completeness": {
+      "confirmed": [
+        "S1",
+        "I1"
+      ],
+      "defaults": [],
+      "unresolved": [],
+      "contradictions": [],
+      "unverifiedTools": [],
+      "ready": true
+    }
+  },
+  "fingerprint": "0fcd2a45e146acc5ed307f7162fc83b9b88f74c13aeceafb6eae79b9973bbd30"
+}

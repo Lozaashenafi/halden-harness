@@ -1,3 +1,112 @@
+# Milestone 2 handover — generic discovery
+
+Started with clean `main` at `f174540`. No live Sim Hours run, external model request, deployment, Git commit or push was performed. These results establish local discovery behavior. They make no prediction about Friday's scenario or score.
+
+## What changed
+
+M1's interview special-cased four persona IDs, fell back to role templates and asked up to 12 people. The run-scoped workflow file stored answers by step under each order. Base policy was initialized independently. Change orders went straight to the policy parser. The generic engine now uses real persona IDs and tool schemas, writes evidence while interviewing and compiles answer-dependent requirements. The existing Halden compatibility mode is retained.
+
+```text
+HTTP MCP ─┐
+          ├─ shared runtime → order processor → discovery → evidence → mold
+Relay ────┘                                    ↕            │
+                            provider + factory world        └─ accepted / candidate / blocked
+```
+
+The [operating guide](README.md) explains provider settings, budget enforcement, storage, replay and local reproduction.
+
+| File | Role in M2 |
+| --- | --- |
+| `src/core/order-manager.ts` | Permit discovery changes against an accepted specification while requiring the same client and idle order processing. |
+| `src/core/production-runtime.ts` | Inject discovery, cancel on close and check accepted mold history before admitting a revision. |
+| `src/core/production-workflow.ts` | Isolate legacy Halden routing, report background progress and stop unbuilt products before release. |
+| `src/core/world-client.ts` | Issue bounded paginated JSON-RPC `tools/list` requests with the existing Factory client. |
+| `src/models/provider.ts` | Define provider, structured request, optional usage, typed failures, cancellation and scripted provider. |
+| `src/models/openai-compatible.ts` | Resolve local or sandbox settings and implement the compatible HTTP transport. |
+| `src/discovery/engine.ts` | Select validated adaptive questions, limit requests, request clarification and invoke compilation. |
+| `src/discovery/conversation-store.ts` | Redact known secrets, maintain stable identities and durably reserve question and model budgets. |
+| `src/mold/schema.ts` | Define Zod model proposals, tool context and versioned mold shape. |
+| `src/mold/compiler.ts` | Check evidence, apply deltas and calculate readiness, decisions and gaps. |
+| `src/mold/store.ts` | Publish immutable JSON revisions and verify fingerprints and lineage on load. |
+| `simulator/maintenance.ts` | Provide fictional people, tools, replies and a scripted question planner. |
+| `simulator/discover.ts` | Run the synthetic scenario and export both revisions and conversations. |
+| `tests/discovery.test.ts` | Exercise the 25 requested behaviors and model, budget and compatibility boundaries. |
+| [desk.json](examples/maintenance/desk.json) | Initial scripted conversation. |
+| [1.0.0.json](examples/maintenance/1.0.0.json) | Accepted synthetic specification and fingerprint. |
+| [revise.json](examples/maintenance/revise.json) | Targeted change interview. |
+| [2.0.0.json](examples/maintenance/2.0.0.json) | Candidate specification preserving the parent and unchanged rule. |
+| `README.md` | Configuration, discovery modes, operational limits and evidence export. |
+| `CLAIMS.md` | Validation, limitations and file-level handover. |
+
+## Synthetic example
+
+The safety lead described isolation and clearance. The planner was asked a follow-up quoting that answer and replied “Inspect every 14 days.” The compiler recorded rule `I1` with a source ID. Changing only the fixture's reply to 28 days changed the resulting rule. A later change interview returned seven days and created a separate candidate. Rule `S1` stayed unchanged. All examples use scripted model behavior. No provider consumption is inferred.
+
+## Validation
+
+| Command | Baseline | M2 | Exit before → after |
+| --- | --- | --- | --- |
+| `npm run build` | Pass | Pass | 0 → 0 |
+| `npm run build -- --noEmit` | — | Pass | — → 0 |
+| `npm test` | 77/77 | 100/100 | 0 → 0 |
+| `npm run relay:test` | 18/18 | 18/18 | 0 → 0 |
+| `npm run test:simulation` | 9/9 scenarios, 83/83 checks | 9/9 scenarios, 83/83 checks | 0 → 0 |
+| `node --import tsx --test tests/discovery.test.ts` | — | 23/23 | — → 0 |
+| `node --import tsx simulator/discover.ts examples/maintenance` | — | Four example files exported | — → 0 |
+| `git diff --check` | — | Clean | — → 0 |
+
+The 100 include all 77 previous tests and 23 new tests. The main, relay and discovery runner durations were 6.806 s, 2.598 s and 4.656 s. The scenarios took 6.603 s wall time. A development compile initially failed on TypeScript narrowing of rule patches and removals. An explicit union fixed it. All final commands passed with zero failures. The repository TypeScript configuration checks `src`. Simulator and test files run under tsx.
+
+### Acceptance criteria
+
+Numbers refer to the requested M2 test list. All test names below are in `tests/discovery.test.ts`.
+
+| Requirement | Passing test |
+| --- | --- |
+| 1, 2, 11, 12, 25 | real tools/list, dynamic people and adaptive evidence determine rules |
+| 3 | reject unknown persona after at most one repair |
+| 4 | reject 501 characters after at most one repair |
+| 13 | reject invalid output after at most one repair |
+| 7 | reject repeated question after at most one repair |
+| 14 | bounded repair succeeds and no usage is invented |
+| 5, 6 | 60 reservations including lost dispatch survive restart |
+| 8, 9 | unanswered low-risk default is visible and safety gap blocks readiness |
+| 10 | conflicting answers prompt clarification and unresolved conflict blocks readiness |
+| 16, 17 | instructions in schemas and answers are inert and runtime credentials stay private |
+| 18, 19, 20 | restart reuses immutable artifact and separates reused identifiers by run |
+| 21–24 | unknown client and revision through runtime never activate or notify a release |
+| Provider metadata | OpenAI-compatible transport parses reported metadata with injected fetch |
+| 15 | model timeout, cancellation and expired operation prevent further questions |
+| Sandbox budget | sandbox budget without a cost ceiling fails before model dispatch |
+| 9, service contracts | missing output schema blocks acceptance without inventing one |
+| 21, 22 | new change uses explicit request evidence and leaves unrelated rules intact |
+| 6, 18 | failed question is retained while completed questions resume without repeat |
+| 10 | conflicting numeric answers cannot disappear from a final proposal |
+| 15 | closing a run cancels the outstanding model request |
+| Halden integration | Halden model adapter applies a confirmed lower approval threshold and rejects unrelated rules |
+| 8, 9 | an explicit non-answer is preserved and cannot confirm an authorization rule |
+| 11, 18, 20 | checked-in scripted examples match their hashes and conversation IDs |
+
+## Evidence limits and review
+
+- **Verified locally** — Dynamic interviews, answer-dependent rules, restart reservations, real MCP listing on loopback, schema validation, artifact history, unknown-client release suppression, and application of a supported Halden approval setting.
+- **Implemented, externally unverified** — HTTP model provider, sandbox configuration and real-world service compatibility. Cost protection depends on an authoritative per-call ceiling. No live usage or costs were measured.
+- **Partial** — Repetition, high-risk language and contradiction checks use heuristics alongside model analysis. Quoted actions and valid references cannot prove semantic correctness. Missing evidence can stop compilation entirely. One writer per store is required. Changes are limited to identified rule deltas. Model-based Halden integration is narrowly scoped. The manual promotion of a candidate is outside this milestone.
+- **Outside scope** — Executable generation for unknown clients, product repositories, independent examiner holdouts, artifact creation, automatic deployment and model pricing discovery.
+
+Suggested commit message: `Add evidence-backed discovery and immutable product molds for Factory orders`
+
+```sh
+git status --short --untracked-files=all
+git diff --stat
+git diff --check
+git diff
+```
+
+---
+
+The following M1 report is historical. Its Git snapshot and test totals describe that earlier milestone.
+
 # Milestone 1 handover
 
 ## Scope and baseline

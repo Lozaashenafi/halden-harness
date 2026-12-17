@@ -1,0 +1,55 @@
+{
+  "runId": "plant-run",
+  "productId": "desk",
+  "orderId": "desk",
+  "records": [
+    {
+      "runId": "plant-run",
+      "productId": "desk",
+      "orderId": "desk",
+      "personaId": "watch-9",
+      "question": "What must happen if a technician finds exposed wiring?",
+      "requirement": "safety lockout",
+      "reason": "Confirm safety lockout with its owner",
+      "priority": "high",
+      "id": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1",
+      "sequence": 1,
+      "role": "Safety lead",
+      "time": "2026-12-17T20:30:14.345Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Isolate exposed wiring and notify the safety officer. Require their clearance."
+    },
+    {
+      "runId": "plant-run",
+      "productId": "desk",
+      "orderId": "desk",
+      "personaId": "planner-41",
+      "question": "After the safety team says “Isolate exposed wiring and notify the safety officer. Require their clearance.” how often do we inspect cleared machines?",
+      "requirement": "inspection interval",
+      "reason": "Confirm inspection interval with its owner",
+      "priority": "normal",
+      "id": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2",
+      "sequence": 2,
+      "role": "Maintenance planner",
+      "time": "2026-12-17T20:30:14.366Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Inspect every 14 days."
+    }
+  ],
+  "calls": [
+    {
+      "model": "scripted-fixture",
+      "time": "2026-12-17T20:30:14.325Z"
+    },
+    {
+      "model": "scripted-fixture",
+      "time": "2026-12-17T20:30:14.358Z"
+    },
+    {
+      "model": "scripted-fixture",
+      "time": "2026-12-17T20:30:14.378Z"
+    }
+  ]
+}

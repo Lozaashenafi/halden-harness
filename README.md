@@ -1,6 +1,71 @@
-# Halden Trail Delivery Harness
+# Verified Delivery Harness — Milestone 2
 
-A TypeScript Factory v1 endpoint for a **prebuilt Halden returns application**. HTTP and relay share the production runtime. The order workflow interviews a limited set of personas, configures a policy, resets practice services and registers a version. A reset and configuration checks do not constitute an independent examination.
+The harness can now interview an unfamiliar client and save a **mold**, a versioned product specification with evidence. An accepted specification means the development requirements passed local checks. Only the existing Halden compatibility application can serve real deliveries.
+
+## Try the synthetic maintenance desk
+
+After `npm ci`, run these commands with a Node version supporting `--import tsx` and local loopback sockets.
+
+```sh
+node --import tsx simulator/discover.ts
+node --import tsx --test tests/discovery.test.ts
+```
+
+The first command prints a fresh temporary output directory. To choose your own empty export directory, pass its path after `simulator/discover.ts`. Existing files are protected. The fixture uses an in-process scripted provider and a local HTTP MCP service. No API key is needed. Run outside a metered sandbox if you have no authoritative model budget configuration.
+
+See the [complete initial conversation](examples/maintenance/desk.json), [accepted mold](examples/maintenance/1.0.0.json), [change conversation](examples/maintenance/revise.json) and [candidate revision](examples/maintenance/2.0.0.json). These scripted examples show an inspection interval changing from 14 days to seven. The lockout rule stays intact. No maintenance application was built.
+
+## Production discovery
+
+```text
+HTTP or relay → run-bound OrderManager → background production workflow
+                                             │
+                          factory view + paginated MCP tools/list
+                                             ↓
+                     sanitized data → model → validated ask or finish
+                                         │              │
+                               reserve question         │
+                               ask_person ↺             ↓
+                                 evidence → compiler → immutable mold
+```
+
+For an unfamiliar client, submit a normal Factory request with model configuration present. Acknowledgement stays asynchronous. A ready mold is saved, then the order reports Factory `failed` with an implementation-pending note because no executable exists. Inspect `order_status` and the mold's `completeness`. A blocked specification, bad configuration or exhausted budget also produces a failure note. No arbitrary client reaches Halden policy initialization, delivery routing or release notification.
+
+The exact client name `Halden Trail` selects the M1 compatibility path by default. Set `HALDEN_COMPAT=off` to disable it. Set `DISCOVERY_MODE=model` to use generic discovery for Halden as well. The model path only applies a single confirmed `approval limit` rule with the exact action form `The approval limit is $150.`, allowing whole-dollar limits up to $250. Other values in that range are read from evidence. This is a narrow adapter for the existing prebuilt application. Additional rules or unsupported interfaces can prevent deployment. Model-based revisions remain separate candidates. Legacy mode retains the original policy and change parser with a visibly labeled interview.
+
+## Model settings
+
+Configure through private environment variables. Never put values in orders or source control.
+
+| Variable | Purpose |
+| --- | --- |
+| `MODEL_ID` | Required provider model identifier |
+| `MODEL_BASE_URL`, `MODEL_API_KEY` | Local configuration for an OpenAI-compatible base URL including its API prefix and a key |
+| `SIMHOURS_MODEL_OPENAI_BASE_URL`, `SIMHOURS_MODEL_API_KEY` | Sandbox configuration. If any sandbox setting is present the local endpoint and key are ignored |
+| `SIMHOURS_BUDGET_USD` | Positive run budget. When present, model dispatch requires a known cost ceiling |
+| `MODEL_MAX_REQUEST_USD` | Operator-supplied, authoritative maximum charge per request, including input and output. Leave unset if unknown. Never use an estimate |
+| `DISCOVERY_TIMEOUT_MS` | Default 120000, maximum 3600000, bounded by the active run deadline |
+| `DISCOVERY_MODEL_CALLS` | Default and maximum 124 calls per order, including repairs |
+
+The HTTP adapter posts JSON to `/chat/completions` over HTTPS or local loopback HTTP, disables redirects, requests JSON output and limits generation to 4096 tokens. Each model call has at most 20 seconds. The provider records identifiers, input and output tokens and metered `usage.cost_usd` only when supplied. A required budget reserves the entire configured ceiling before each attempt, including uncertain failures. Reservations are conservative limits, separate from usage. Missing pricing blocks metered execution. There is no automatic pricing lookup. Tests use a script or an injected fetch response.
+
+## Evidence and decisions
+
+The model receives the request, sanitized brief, virtual time, real people, tool schemas and prior answers as data. Only the engine can call discovery tools. It validates the persona, priority, question, reason and requirement. Near-duplicate detection compares normalized words. A question consumes one of 60 slots before dispatch, even when its response is lost. Each question is limited to 500 characters. Invalid proposals receive one bounded repair. The engine requests clarification for conflicting or incomplete high-risk evidence and tracks simple numeric conflicts independently.
+
+Inside each private `runtime-v1/<run hash>/` directory, identifiers in paths are SHA-256 hashes of the respective IDs.
+
+- `conversations/<run>/<product>/<order>.json` contains an ordered, atomically replaced record list. Pending, failed and unanswered rows survive restarts. A stable source ID combines the identity hash with a sequence. Per-run cost reservations are stored separately.
+- `products/<run>/<product>/molds/<version>.json` contains a validated mold and its SHA-256 JSON fingerprint. Finalization publishes a new file without replacing an existing revision. A repeated order reuses the artifact. The accepted base is distinct from later candidates and blocked revisions.
+- Export only the reviewed conversation snapshots and mold files. Keep private order stores and budget metadata out of submission evidence. Redaction strips known credentials and common instruction patterns. Review free text for confidential client information before sharing.
+
+Schema version 1 covers identity, objective, service contracts, rules, approvals, precedence, application interface, persistent state, virtual time, verification goals, defaults, decisions and change history. Confirmed actions require quoted evidence. Derived decisions and assumptions remain labeled. Missing output or input schemas, high-risk gaps and unresolved contradictions block readiness. Completeness is a development check. It provides no independent examiner result.
+
+Changes start from the accepted base. The model proposes a rule delta using fresh evidence or an explicit change request. Existing rules must be identified by their requirement label or ID. A complete respecification cannot replace unrelated fields. Non-rule changes require further design. No candidate is automatically promoted. Semantic repetition and conflict detection are heuristic, and live model and service compatibility are unverified.
+
+## M1 transport and compatibility reference
+
+The compatibility implementation is a **prebuilt Halden returns application**. HTTP and relay share the production runtime. The order workflow interviews a limited set of personas, configures a policy, resets practice services and registers a version. A reset and configuration checks do not constitute an independent examination.
 
 ## Start one transport
 
