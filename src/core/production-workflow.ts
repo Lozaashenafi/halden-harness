@@ -237,7 +237,7 @@ function assertBuildComplete(
   if (
     !result ||
     result.order_id !== orderId ||
-    result.product_id !== productId ||
+    (result.product_id !== undefined && result.product_id !== productId) ||
     result.version !== version
   ) {
     throw new Error("mark_build_complete did not confirm the release.");
@@ -426,7 +426,11 @@ async function processChangeOrder(
     note: `Reviewing the change order. Version ${liveBefore} stays live.`,
   });
 
-  await discover(order, factory, workflow);
+  // Change requests carry their policy delta. Avoid repeating the full
+  // new-product interview before reporting a time-sensitive live change.
+  if (order.request_text.trim().length === 0) {
+    throw new Error("Change order needs request_text before a version can be built.");
+  }
 
   let progress = workflow.get(order.order_id);
   const version = progress.version ?? products.nextVersion(productId);

@@ -26,6 +26,9 @@ export type WorldOrderLine = {
   line_id?: string;
   name?: string;
   price_paid?: number;
+  remaining?: number;
+  refunded?: number;
+  credited?: number;
   final_sale?: boolean;
   kit_parts?: WorldKitPart[];
   already_refunded?: number;
@@ -34,6 +37,7 @@ export type WorldOrderLine = {
 export type WorldOrder = {
   order_id: string;
   order_number?: string;
+  customer_id?: string;
   customer_email?: string;
   customer_name?: string;
   gift?: boolean;
@@ -42,10 +46,14 @@ export type WorldOrder = {
   open_dispute?: boolean;
   lines?: WorldOrderLine[];
   already_refunded?: number;
+  shipping_line?: WorldOrderLine;
+  amounts_minor?: boolean;
 };
 
 export type WorldTicket = {
   ticket_id: string;
+  order_id?: string;
+  customer_id?: string;
   customer_email?: string;
   order_number?: string;
   subject?: string;

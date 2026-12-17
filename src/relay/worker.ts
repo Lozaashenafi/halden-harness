@@ -186,6 +186,10 @@ export class RelayWorker {
 
   async processItem(itemInput: unknown): Promise<RelayItem> {
     const item = parseRelayItem(itemInput);
+    // Check the request deadline when it reaches the worker. Acknowledge is
+    // another relay round trip; checking only after ack can turn a timely
+    // health/describe request into a local deadline error on a slow relay.
+    const expiredOnReceipt = isRelayItemExpired(item);
     console.log(
       `[relay] item ${item.message_id} kind=${item.kind}` +
         (item.tool ? ` tool=${item.tool}` : ""),
@@ -231,7 +235,7 @@ export class RelayWorker {
       if (this.options.onError) this.options.onError(error);
     }
 
-    if (isRelayItemExpired(item)) {
+    if (expiredOnReceipt) {
       const error = { code: "deadline_exceeded", message: "Relay item deadline exceeded." };
       let replied = false;
       try {

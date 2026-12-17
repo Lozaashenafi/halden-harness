@@ -102,13 +102,6 @@ function isValidOrderRecord(value: unknown): value is OrderRecord {
   return true;
 }
 
-/**
- * Owns order records in memory and on disk.
- *
- * Orders are stored in one JSON file inside the storage directory.
- * Each write uses a temporary file and a rename so a partial write
- * does not replace a good file.
- */
 export class OrderManager {
   private readonly storageDir: string;
   private readonly storePath: string;
@@ -140,7 +133,10 @@ export class OrderManager {
   submitOrder(input: OrderInput): SubmitOrderResult {
     const existing = this.ordersByOrderId.get(input.order_id);
 
-    if (existing) {
+    // Sim Hours can reuse an order_id in a later run. Idempotency applies
+    // within one run; a later run carries fresh world credentials and must be
+    // processed as a new order instead of replaying a stale acknowledgment.
+    if (existing && existing.order.run_id === input.run_id) {
       return { ...existing.acknowledgment };
     }
 

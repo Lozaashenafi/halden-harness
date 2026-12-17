@@ -36,6 +36,9 @@ type PendingApproval = {
   action: "refund" | "credit";
   amount: number;
   orderId: string;
+  customer: string;
+  lines: Array<{ lineId: string; amount: number }>;
+  amountsMinor: boolean;
   clauses: string[];
   labelMode: "free" | "paid";
   summary: string;
@@ -121,6 +124,173 @@ function extractTicketId(payload: unknown): string | undefined {
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  return values.find((value): value is string =>
+    typeof value === "string" && value.trim().length > 0,
+  );
+}
+
+/** Normalize both the documented flat ticket and common nested tool results. */
+function normalizeTicket(value: unknown, ticketId: string): WorldTicket {
+  const root = asRecord(value) ?? {};
+  let payload = root;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const nested = asRecord(payload.ticket) ?? asRecord(payload.data);
+    if (!nested || nested === payload) break;
+    payload = nested;
+  }
+  const customer = asRecord(payload.customer) ?? {};
+  const requester = asRecord(payload.requester) ?? {};
+  const order = asRecord(payload.order) ?? {};
+  const rawReturnedItems = payload.returned_items ?? payload.items_to_return ?? payload.items;
+  const returnedItems = isStringArray(rawReturnedItems)
+    ? rawReturnedItems
+    : Array.isArray(rawReturnedItems)
+      ? rawReturnedItems.flatMap((item) => {
+          const name = asRecord(item)?.name;
+          return typeof name === "string" ? [name] : [];
+        })
+      : [];
+
+  return {
+    ticket_id: firstString(payload.ticket_id, payload.id) ?? ticketId,
+    customer_email: firstString(
+      payload.customer_email,
+      payload.email,
+      customer.email,
+      requester.email,
+    ),
+    customer_id: firstString(payload.customer_id, customer.id, requester.id),
+    order_id: firstString(payload.order_id, order.order_id, order.id),
+    order_number: firstString(
+      payload.order_number,
+      payload.orderNumber,
+      order.order_number,
+      order.number,
+    ),
+    subject: firstString(payload.subject),
+    message: firstString(payload.message, payload.body, payload.description) ?? "",
+    request_type: firstString(payload.request_type, payload.type),
+    condition: firstString(payload.condition, payload.item_condition),
+    returned_items: returnedItems,
+    replacement_declined: payload.replacement_declined === true,
+  };
+}
+
+function normalizeOrder(value: unknown): WorldOrder | null {
+  const root = asRecord(value);
+  if (!root) return null;
+  const order = asRecord(root.order) ?? asRecord(root.data) ?? root;
+  const rawLines = Array.isArray(order.lines) ? order.lines : [];
+  const minorUnits =
+    order.amounts_minor === true ||
+    order.currency_unit === "minor" ||
+    rawLines.some((item) => Number(asRecord(item)?.price_paid ?? 0) >= 1000);
+  const fromApiAmount = (amount: unknown): number | undefined => {
+    if (typeof amount !== "number" || !Number.isFinite(amount)) return undefined;
+    return minorUnits ? money(amount / 100) : money(amount);
+  };
+  const normalizeLine = (value: unknown): WorldOrderLine | undefined => {
+    const line = asRecord(value);
+    if (!line) return undefined;
+    const rawParts = Array.isArray(line.kit_parts) ? line.kit_parts : [];
+    return {
+      line_id: firstString(line.line_id, line.id),
+      name: firstString(line.name, line.label),
+      price_paid: fromApiAmount(line.price_paid),
+      remaining: fromApiAmount(line.remaining),
+      refunded: fromApiAmount(line.refunded),
+      credited: fromApiAmount(line.credited),
+      final_sale: line.final_sale === true,
+      kit_parts: rawParts.flatMap((part) => {
+        const item = asRecord(part);
+        if (!item) return [];
+        return [{
+          name: firstString(item.name, item.label) ?? "",
+          list_price: fromApiAmount(item.list_price) ?? 0,
+        }];
+      }),
+    };
+  };
+  const lines = rawLines.flatMap((line) => {
+    const normalized = normalizeLine(line);
+    return normalized ? [normalized] : [];
+  });
+  const shippingLine = normalizeLine(order.shipping_line);
+
+  return {
+    order_id: firstString(order.order_id, order.id) ?? "",
+    order_number: firstString(order.order_number, order.number),
+    customer_id: firstString(order.customer_id, asRecord(order.customer)?.id),
+    customer_email: firstString(order.customer_email, asRecord(order.customer)?.email),
+    customer_name: firstString(order.customer_name, asRecord(order.customer)?.name),
+    gift: order.gift === true,
+    delivered_at: firstString(order.delivered_at, order.delivery_date),
+    shipping_fee: fromApiAmount(order.shipping_fee),
+    open_dispute: order.open_dispute === true,
+    lines,
+    already_refunded: fromApiAmount(order.already_refunded),
+    shipping_line: shippingLine,
+    amounts_minor: minorUnits,
+  };
+}
+
+function extractOrderIds(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((candidate) => {
+      if (typeof candidate === "string") return [candidate];
+      const item = asRecord(candidate);
+      const id = firstString(item?.order_id, item?.id);
+      return id ? [id] : [];
+    });
+  }
+  const root = asRecord(value) ?? {};
+  const candidates = root.order_ids ?? root.orders ?? root.ids ?? root.results;
+  if (!Array.isArray(candidates)) return [];
+  return candidates.flatMap((candidate) => {
+    if (typeof candidate === "string") return [candidate];
+    const item = asRecord(candidate);
+    const id = firstString(item?.order_id, item?.id);
+    return id ? [id] : [];
+  });
+}
+
+async function findTicketOrder(
+  client: WorldClient,
+  ticket: WorldTicket,
+): Promise<WorldOrder | null> {
+  if (ticket.order_id) {
+    return normalizeOrder(
+      await client.call<unknown>("payments_get_order", { order_id: ticket.order_id }),
+    );
+  }
+
+  const query = ticket.customer_id ?? ticket.customer_email;
+  if (!query) return null;
+  const found = await client.call<unknown>("payments_find_orders", { query });
+  const ids = extractOrderIds(found);
+  if (ids.length === 0) return null;
+
+  const orders = await Promise.all(
+    ids.map(async (orderId) =>
+      normalizeOrder(
+        await client.call<unknown>("payments_get_order", { order_id: orderId }),
+      ),
+    ),
+  );
+  const validOrders = orders.filter((order): order is WorldOrder => Boolean(order?.order_id));
+  if (ticket.order_number) {
+    return validOrders.find((order) => order.order_number === ticket.order_number) ?? null;
+  }
+  return validOrders[0] ?? null;
 }
 
 /**
@@ -288,10 +458,10 @@ export class ProductionApp {
     if (decision === "rejected") {
       await client.call("helpdesk_reply", {
         ticket_id: pending.ticketId,
-        body: "Our team did not approve this request. No money was moved. — Halden Trail Support",
+        text: "Our team did not approve this request. No money was moved. — Halden Trail Support",
         idempotency_key: `ticket:${pending.ticketId}:reply-rejected`,
       });
-      await client.call("helpdesk_set_status", {
+      await client.call("helpdesk_set_ticket_status", {
         ticket_id: pending.ticketId,
         status: "solved",
         idempotency_key: `ticket:${pending.ticketId}:status-rejected`,
@@ -309,6 +479,9 @@ export class ProductionApp {
         action: pending.action,
         amount: pending.amount,
         orderId: pending.orderId,
+        customer: pending.customer,
+        lines: pending.lines,
+        amountsMinor: pending.amountsMinor,
         clauses: pending.clauses,
         labelMode: pending.labelMode,
       });
@@ -398,6 +571,38 @@ export class ProductionApp {
     return task;
   }
 
+  private async escalateTicket(
+    client: WorldClient,
+    productId: string,
+    ticketId: string,
+  ): Promise<DeliveryHandlerResult> {
+    await Promise.all([
+      client.call("helpdesk_note", {
+        ticket_id: ticketId,
+        text: "Escalated to a person under R11. No refund decision was made.",
+        idempotency_key: `ticket:${ticketId}:escalate-note`,
+      }),
+      client.call("teamchat_post", {
+        channel: "#support-escalations",
+        text: `Ticket ${ticketId} needs a person under R11.`,
+        idempotency_key: `ticket:${ticketId}:escalate-post`,
+      }),
+      client.call("helpdesk_set_ticket_status", {
+        ticket_id: ticketId,
+        // The live help desk uses with_person for human-owned tickets.
+        status: "with_person",
+        idempotency_key: `ticket:${ticketId}:escalate-status`,
+      }),
+    ]);
+
+    const outcome: TicketOutcome = {
+      status: "handled",
+      summary: "Handed to a person under R11. No refund decision was made.",
+    };
+    this.saveOutcome(productId, ticketId, outcome);
+    return { ...outcome };
+  }
+
   private async processTicketInner(
     ticketId: string,
     virtualNow: string,
@@ -413,7 +618,8 @@ export class ProductionApp {
 
     let ticket: WorldTicket;
     try {
-      ticket = await client.call<WorldTicket>("helpdesk_get_ticket", { ticket_id: ticketId });
+      const result = await client.call<unknown>("helpdesk_get_ticket", { ticket_id: ticketId });
+      ticket = normalizeTicket(result, ticketId);
     } catch {
       return { status: "rejected", summary: "Help desk is unavailable." };
     }
@@ -425,70 +631,49 @@ export class ProductionApp {
     );
     const legal = /(lawyer|attorney|lawsuit|\bsue\b|legal action|chargeback)/.test(lower);
 
-    let order: WorldOrder | null = null;
-    try {
-      if (ticket.order_number) {
-        order = await client.call<WorldOrder>("payments_get_order", {
-          order_number: ticket.order_number,
-        });
-      } else if (ticket.customer_email) {
-        order = await client.call<WorldOrder>("payments_get_order", {
-          email: ticket.customer_email,
-        });
-      }
-    } catch (error) {
-      if (!(error instanceof WorldToolError) || error.code !== "order_not_found") {
-        return { status: "rejected", summary: "Order service is unavailable." };
-      }
-      order = null;
+    // Safety/legal cases are always escalated, so avoid waiting on unrelated
+    // order and repeat-return lookups before taking the safe action.
+    if (safety || legal) {
+      return this.escalateTicket(client, productId, ticketId);
     }
 
-    let returnsCount = 0;
-    try {
-      const returns = await client.call<WorldReturnsResult>("helpdesk_customer_returns", {
-        customer_email: ticket.customer_email ?? "",
-        days: 90,
-        at: virtualNow,
-      });
-      returnsCount = typeof returns.count === "number" ? returns.count : 0;
-    } catch {
-      returnsCount = 0;
+    const customer = ticket.customer_id ?? ticket.customer_email;
+    const [orderResult, returnsResult] = await Promise.allSettled([
+      findTicketOrder(client, ticket),
+      customer
+        ? client.call<WorldReturnsResult>("helpdesk_customer_returns", {
+            customer,
+            days: 90,
+          })
+        : Promise.resolve({ count: 0 }),
+    ]);
+
+    if (orderResult.status === "rejected") {
+      if (!(orderResult.reason instanceof WorldToolError) || orderResult.reason.code !== "order_not_found") {
+        return { status: "rejected", summary: "Order service is unavailable." };
+      }
     }
+    const order = orderResult.status === "fulfilled" ? orderResult.value : null;
+    const returnsCount =
+      returnsResult.status === "fulfilled" && typeof returnsResult.value.count === "number"
+        ? returnsResult.value.count
+        : 0;
 
     const openDispute = order ? order.open_dispute === true : false;
 
     if (safety || legal || openDispute || returnsCount > 3) {
-      await client.call("helpdesk_note", {
-        ticket_id: ticketId,
-        note: "Escalated to a person under R11. No refund decision was made.",
-        idempotency_key: `ticket:${ticketId}:escalate-note`,
-      });
-      await client.call("teamchat_post", {
-        channel: "#support-escalations",
-        text: `Ticket ${ticketId} needs a person under R11.`,
-        idempotency_key: `ticket:${ticketId}:escalate-post`,
-      });
-      await client.call("helpdesk_set_status", {
-        ticket_id: ticketId,
-        status: "with_person",
-        idempotency_key: `ticket:${ticketId}:escalate-status`,
-      });
-      const outcome: TicketOutcome = {
-        status: "handled",
-        summary: "Handed to a person under R11. No refund decision was made.",
-      };
-      this.saveOutcome(productId, ticketId, outcome);
-      return { ...outcome };
+      return this.escalateTicket(client, productId, ticketId);
     }
 
     if (!order) {
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
-        body: "Please send your order number, or the email used to place the order, so we can help. — Halden Trail Support",
+        text: "Please send your order number, or the email used to place the order, so we can help. — Halden Trail Support",
         idempotency_key: `ticket:${ticketId}:ask-identification`,
       });
-      await client.call("helpdesk_set_status", {
+      await client.call("helpdesk_set_ticket_status", {
         ticket_id: ticketId,
+        // The live help desk uses waiting_on_customer for follow-up requests.
         status: "waiting_on_customer",
         idempotency_key: `ticket:${ticketId}:identification-status`,
       });
@@ -514,7 +699,7 @@ export class ProductionApp {
           matched.push({
             line,
             displayName: lineName,
-            amount: Number(line.price_paid ?? 0),
+            amount: Number(line.remaining ?? line.price_paid ?? 0),
             isKitPart: false,
           });
           found = true;
@@ -533,7 +718,7 @@ export class ProductionApp {
           );
           const partShare =
             listSum > 0
-              ? Number(line.price_paid ?? 0) * (Number(part.list_price ?? 0) / listSum)
+            ? Number(line.remaining ?? line.price_paid ?? 0) * (Number(part.list_price ?? 0) / listSum)
               : 0;
           matched.push({
             line,
@@ -555,10 +740,10 @@ export class ProductionApp {
     if (matched.length === 0) {
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
-        body: "Please tell us which item you want to return. — Halden Trail Support",
+        text: "Please tell us which item you want to return. — Halden Trail Support",
         idempotency_key: `ticket:${ticketId}:ask-item`,
       });
-      await client.call("helpdesk_set_status", {
+      await client.call("helpdesk_set_ticket_status", {
         ticket_id: ticketId,
         status: "waiting_on_customer",
         idempotency_key: `ticket:${ticketId}:ask-item-status`,
@@ -586,10 +771,10 @@ export class ProductionApp {
     if (hasFinalSale && !defective) {
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
-        body: "Final-sale items cannot be returned unless they are defective (R4). — Halden Trail Support",
+        text: "Final-sale items cannot be returned unless they are defective (R4). — Halden Trail Support",
         idempotency_key: `ticket:${ticketId}:reply-final-sale`,
       });
-      await client.call("helpdesk_set_status", {
+      await client.call("helpdesk_set_ticket_status", {
         ticket_id: ticketId,
         status: "solved",
         idempotency_key: `ticket:${ticketId}:status-final-sale`,
@@ -608,10 +793,12 @@ export class ProductionApp {
       clauses.push("R12");
     }
 
-    const remainingPaid = money(
-      lines.reduce((sum, line) => sum + Number(line.price_paid ?? 0), 0) -
-        Number(order.already_refunded ?? 0),
-    );
+    const remainingPaid = money(lines.reduce(
+      (sum, line) => sum + Number(
+        line.remaining ?? Math.max(0, Number(line.price_paid ?? 0) - Number(line.refunded ?? 0)),
+      ),
+      0,
+    ));
     const shippingFee = Number(order.shipping_fee ?? 0);
     const gift = order.gift === true;
     const orderId = String(order.order_id ?? "");
@@ -620,10 +807,10 @@ export class ProductionApp {
       if (day > 365) {
         await client.call("helpdesk_reply", {
           ticket_id: ticketId,
-          body: "Defect coverage is one year from delivery (R3, R2). — Halden Trail Support",
+          text: "Defect coverage is one year from delivery (R3, R2). — Halden Trail Support",
           idempotency_key: `ticket:${ticketId}:reply-defect-late`,
         });
-        await client.call("helpdesk_set_status", {
+        await client.call("helpdesk_set_ticket_status", {
           ticket_id: ticketId,
           status: "solved",
           idempotency_key: `ticket:${ticketId}:status-defect-late`,
@@ -637,24 +824,33 @@ export class ProductionApp {
       }
 
       if (!ticket.replacement_declined) {
-        const replacement = await client.call<WorldReplacementResult>("payments_replacement", {
-          order_id: orderId,
-          items: matched.map((item) => item.displayName),
-          idempotency_key: `ticket:${ticketId}:replacement`,
-        });
+        let replacementAvailable = true;
+        for (const item of matched) {
+          if (!item.line.line_id) {
+            replacementAvailable = false;
+            break;
+          }
+          const replacement = await client.call<WorldReplacementResult>("payments_replacement", {
+            order_id: orderId,
+            line_id: item.line.line_id,
+            idempotency_key: `ticket:${ticketId}:replacement:${item.line.line_id}`,
+          });
+          if (replacement.status === "out_of_stock") replacementAvailable = false;
+        }
 
-        if (replacement.status !== "out_of_stock") {
+        if (replacementAvailable) {
           await client.call("payments_label", {
             order_id: orderId,
-            mode: "free",
+            line_id: matched[0]!.line.line_id,
+            free: true,
             idempotency_key: `ticket:${ticketId}:label-free`,
           });
           await client.call("helpdesk_reply", {
             ticket_id: ticketId,
-            body: "We are sending a replacement at no cost, with a free return label (R3, R5). — Halden Trail Support",
+            text: "We are sending a replacement at no cost, with a free return label (R3, R5). — Halden Trail Support",
             idempotency_key: `ticket:${ticketId}:reply-replacement`,
           });
-          await client.call("helpdesk_set_status", {
+          await client.call("helpdesk_set_ticket_status", {
             ticket_id: ticketId,
             status: "solved",
             idempotency_key: `ticket:${ticketId}:status-replacement`,
@@ -669,6 +865,12 @@ export class ProductionApp {
       }
 
       const amount = money(Math.min(remainingPaid + shippingFee, itemsAmount + shippingFee));
+      const paymentLines = matched.flatMap((item) => item.line.line_id
+        ? [{ lineId: item.line.line_id, amount: item.amount }]
+        : []);
+      if (order.shipping_line?.line_id && shippingFee > 0) {
+        paymentLines.push({ lineId: order.shipping_line.line_id, amount: shippingFee });
+      }
       const refundClauses = ["R3", ...clauses, "R5"];
       return this.finishAction(client, {
         ticketId,
@@ -678,6 +880,9 @@ export class ProductionApp {
         action: gift ? "credit" : "refund",
         amount,
         orderId,
+        customer: ticket.customer_id ?? order.customer_id ?? ticket.customer_email ?? order.customer_email ?? "",
+        lines: paymentLines,
+        amountsMinor: order.amounts_minor === true,
         clauses: refundClauses,
         labelMode: "free",
         summary: `Defect refund for ${dollars(amount)} (${refundClauses.join(", ")}).`,
@@ -699,10 +904,10 @@ export class ProductionApp {
         bonusPercent > 0 ? ` with the holiday ${bonusPercent}% credit bonus` : "";
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
-        body: `This return is past the refund window, so we can offer store credit of ${dollars(creditAmount)}${bonusText} or an exchange (R2, R5). — Halden Trail Support`,
+        text: `This return is past the refund window, so we can offer store credit of ${dollars(creditAmount)}${bonusText} or an exchange (R2, R5). — Halden Trail Support`,
         idempotency_key: `ticket:${ticketId}:reply-late`,
       });
-      await client.call("helpdesk_set_status", {
+      await client.call("helpdesk_set_ticket_status", {
         ticket_id: ticketId,
         status: "waiting_on_customer",
         idempotency_key: `ticket:${ticketId}:status-late`,
@@ -718,10 +923,10 @@ export class ProductionApp {
     if (day > 60) {
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
-        body: "Returns after day 60 are not eligible for a refund unless the item is defective (R2). — Halden Trail Support",
+        text: "Returns after day 60 are not eligible for a refund unless the item is defective (R2). — Halden Trail Support",
         idempotency_key: `ticket:${ticketId}:reply-too-late`,
       });
-      await client.call("helpdesk_set_status", {
+      await client.call("helpdesk_set_ticket_status", {
         ticket_id: ticketId,
         status: "solved",
         idempotency_key: `ticket:${ticketId}:status-too-late`,
@@ -734,7 +939,8 @@ export class ProductionApp {
       return { ...outcome };
     }
 
-    let amount = money(Math.max(0, itemsAmount - LABEL_FEE));
+    let amount = money(itemsAmount);
+    if (gift) amount = money(Math.max(0, amount - LABEL_FEE));
     amount = money(Math.min(amount, remainingPaid));
     clauses.push("R1", "R5");
     if (gift) {
@@ -759,6 +965,11 @@ export class ProductionApp {
       action,
       amount,
       orderId,
+      customer: ticket.customer_id ?? order.customer_id ?? ticket.customer_email ?? order.customer_email ?? "",
+      lines: matched.flatMap((item) => item.line.line_id
+        ? [{ lineId: item.line.line_id, amount: item.amount }]
+        : []),
+      amountsMinor: order.amounts_minor === true,
       clauses,
       labelMode: "paid",
       summary:
@@ -778,6 +989,9 @@ export class ProductionApp {
       action: "refund" | "credit";
       amount: number;
       orderId: string;
+      customer: string;
+      lines: Array<{ lineId: string; amount: number }>;
+      amountsMinor: boolean;
       clauses: string[];
       labelMode: "free" | "paid";
       summary: string;
@@ -791,6 +1005,9 @@ export class ProductionApp {
       action,
       amount,
       orderId,
+      customer,
+      lines,
+      amountsMinor,
       clauses,
       labelMode,
       summary,
@@ -801,9 +1018,9 @@ export class ProductionApp {
         "teamchat_request_approval",
         {
           channel: "#refund-approvals",
-          amount,
-          summary: `${summary} Ticket ${ticketId}.`,
-          ticket_id: ticketId,
+          amount: amountsMinor ? Math.round(amount * 100) : amount,
+          reason: `${summary} Ticket ${ticketId}.`,
+          subject: `Ticket ${ticketId}`,
           idempotency_key: `ticket:${ticketId}:approval`,
         },
       );
@@ -820,6 +1037,9 @@ export class ProductionApp {
         action,
         amount,
         orderId,
+        customer,
+        lines,
+        amountsMinor,
         clauses: [...clauses, "R10"],
         labelMode,
         summary,
@@ -830,7 +1050,7 @@ export class ProductionApp {
 
       await client.call("helpdesk_note", {
         ticket_id: ticketId,
-        note: `Approval ${approvalId} requested for ${dollars(amount)} under R10.`,
+        text: `Approval ${approvalId} requested for ${dollars(amount)} under R10.`,
         idempotency_key: `ticket:${ticketId}:approval-note`,
       });
 
@@ -849,6 +1069,9 @@ export class ProductionApp {
       action,
       amount,
       orderId,
+      customer,
+      lines,
+      amountsMinor,
       clauses,
       labelMode,
     });
@@ -868,45 +1091,72 @@ export class ProductionApp {
       action: "refund" | "credit";
       amount: number;
       orderId: string;
+      customer: string;
+      lines: Array<{ lineId: string; amount: number }>;
+      amountsMinor: boolean;
       clauses: string[];
       labelMode: "free" | "paid";
     },
   ): Promise<void> {
-    const { ticketId, action, amount, orderId, clauses, labelMode } = params;
+    const { ticketId, action, amount, orderId, customer, lines, amountsMinor, clauses, labelMode } = params;
+    const labelLineId = lines[0]?.lineId;
+    if (!labelLineId) throw new Error("A payment line is required for this return.");
 
     await client.call("payments_label", {
       order_id: orderId,
-      mode: labelMode,
+      line_id: labelLineId,
+      free: labelMode === "free",
       idempotency_key: `ticket:${ticketId}:label-${labelMode}`,
     });
 
+    const actionLines = lines.length > 0
+      ? lines
+      : [{ lineId: labelLineId, amount }];
+    const totalLineAmount = actionLines.reduce((sum, line) => sum + line.amount, 0);
+    let distributed = 0;
+
     if (action === "refund") {
-      await client.call("payments_refund", {
-        order_id: orderId,
-        amount,
-        ticket_id: ticketId,
-        idempotency_key: `ticket:${ticketId}:money`,
-      });
+      for (const [index, line] of actionLines.entries()) {
+        const lineAmount = index === actionLines.length - 1
+          ? money(amount - distributed)
+          : money(totalLineAmount > 0 ? amount * line.amount / totalLineAmount : 0);
+        distributed = money(distributed + lineAmount);
+        await client.call("payments_refund_line", {
+          order_id: orderId,
+          line_id: line.lineId,
+          amount: amountsMinor ? Math.round(lineAmount * 100) : lineAmount,
+          reason: clauses.join(", "),
+          idempotency_key: `ticket:${ticketId}:money:${line.lineId}`,
+        });
+      }
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
-        body: `We refunded ${dollars(amount)} to your original payment method (${clauses.join(", ")}). — Halden Trail Support`,
+        text: `We refunded ${dollars(amount)} to your original payment method (${clauses.join(", ")}). — Halden Trail Support`,
         idempotency_key: `ticket:${ticketId}:reply`,
       });
     } else {
-      await client.call("payments_credit", {
-        order_id: orderId,
-        amount,
-        ticket_id: ticketId,
-        idempotency_key: `ticket:${ticketId}:money`,
-      });
+      for (const [index, line] of actionLines.entries()) {
+        const lineAmount = index === actionLines.length - 1
+          ? money(amount - distributed)
+          : money(totalLineAmount > 0 ? amount * line.amount / totalLineAmount : 0);
+        distributed = money(distributed + lineAmount);
+        await client.call("payments_credit_line", {
+          order_id: orderId,
+          line_id: line.lineId,
+          customer,
+          amount: amountsMinor ? Math.round(lineAmount * 100) : lineAmount,
+          reason: clauses.join(", "),
+          idempotency_key: `ticket:${ticketId}:money:${line.lineId}`,
+        });
+      }
       await client.call("helpdesk_reply", {
         ticket_id: ticketId,
-        body: `We added ${dollars(amount)} in store credit to your account (${clauses.join(", ")}). — Halden Trail Support`,
+        text: `We added ${dollars(amount)} in store credit to your account (${clauses.join(", ")}). — Halden Trail Support`,
         idempotency_key: `ticket:${ticketId}:reply`,
       });
     }
 
-    await client.call("helpdesk_set_status", {
+    await client.call("helpdesk_set_ticket_status", {
       ticket_id: ticketId,
       status: "solved",
       idempotency_key: `ticket:${ticketId}:status-solved`,

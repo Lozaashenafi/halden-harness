@@ -235,10 +235,49 @@ export class WorldClient {
     );
     const resultText = extractResultText(envelope);
 
+    let parsed: unknown;
     try {
-      return JSON.parse(resultText) as T;
+      parsed = JSON.parse(resultText) as unknown;
     } catch {
       throw new WorldToolError("invalid_tool_result", "World tool result is not valid JSON.");
     }
+
+    // Sim Hours wraps successful Factory tool values in a transport
+    // envelope: { ok, data, error, grade }. Return the tool's data so
+    // callers see the documented view/order/release shapes.
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof (parsed as Record<string, unknown>).ok === "boolean" &&
+      "data" in (parsed as Record<string, unknown>)
+    ) {
+      const wrapper = parsed as {
+        ok: boolean;
+        data: unknown;
+        error?: unknown;
+      };
+
+      if (!wrapper.ok) {
+        const failure = wrapper.error;
+        const failureRecord =
+          failure && typeof failure === "object"
+            ? (failure as Record<string, unknown>)
+            : undefined;
+        const code =
+          typeof failureRecord?.code === "string" ? failureRecord.code : "tool_error";
+        const message =
+          typeof failureRecord?.message === "string"
+            ? failureRecord.message
+            : typeof failure === "string"
+              ? failure
+              : "World tool call failed.";
+        throw new WorldToolError(code, message);
+      }
+
+      return wrapper.data as T;
+    }
+
+    return parsed as T;
   }
 }

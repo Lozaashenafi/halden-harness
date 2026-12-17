@@ -687,7 +687,7 @@ export class FakeWorld {
 
     if (name === "helpdesk_reply") {
       const ticketId = asString(args.ticket_id, "ticket_id");
-      const body = asString(args.body, "body");
+      const body = asString(args.text ?? args.body, "text");
       this.requireTicket(state, ticketId);
       return this.idempotent(state, args, "reply", () => {
         const at = new Date().toISOString();
@@ -711,10 +711,15 @@ export class FakeWorld {
 
     if (name === "helpdesk_set_status") {
       const ticketId = asString(args.ticket_id, "ticket_id");
-      const status = asString(args.status, "status");
-      if (!["waiting_on_customer", "with_person", "solved"].includes(status)) {
+      const requestedStatus = asString(args.status, "status");
+      if (!["open", "pending", "solved", "closed", "waiting_on_customer", "with_person"].includes(requestedStatus)) {
         throw new ToolCallError("invalid_input", "Unknown help desk status.");
       }
+      const status = requestedStatus === "pending"
+        ? "waiting_on_customer"
+        : requestedStatus === "open"
+          ? "with_person"
+          : requestedStatus;
       this.requireTicket(state, ticketId);
       return this.idempotent(state, args, "status", () => {
         state.helpdeskStatus[ticketId] = status;
