@@ -1,8 +1,54 @@
-# Verified Delivery Harness — Milestone 2
+# Verified Delivery Harness — Milestone 3
 
-The harness can now interview an unfamiliar client and save a **mold**, a versioned product specification with evidence. An accepted specification means the development requirements passed local checks. Only the existing Halden compatibility application can serve real deliveries.
+The shared order workflow builds and runs **local executable candidates** for supported contracts. An accepted mold records requirements. Only a validated and locally tested plan can be activated. There is no generic live release or independent examination in M3.
 
-## Try the synthetic maintenance desk
+## Run the executable demo
+
+Use the repository's installed dependencies and a Node version supporting `--import tsx` and loopback sockets. Use an isolated development shell without live model or sandbox settings.
+
+```sh
+npm run build
+node_modules/.bin/tsc -p tsconfig.m3.json
+node --import tsx --test tests/implementation.test.ts
+node --import tsx simulator/build-and-run.ts
+```
+
+The demo starts fictional MCP services on 127.0.0.1 and injects a ScriptedProvider. It submits real local orders, waits for background work, explicitly activates candidates and sends deliveries. It prints a fresh export directory. An optional argument selects a **new** directory. Timestamps and fingerprints vary between runs. See the [14-day result](examples/m3/plant14/1.0.0/results.json), [28-day result](examples/m3/plant28/1.0.0/results.json), [seven-day revision](examples/m3/plant14/2.0.0/results.json) and [library result](examples/m3/library/1.0.0/results.json).
+
+## What executes
+
+```text
+HTTP / relay → run-bound OrderManager → discovery → immutable mold
+    → Provider proposal → static checks → staging → isolated development verifier
+    → immutable candidate → explicit local activation
+deliver → shared runtime → active plan interpreter → capability checks → app WorldClient
+                         ↘ existing Halden compatibility path
+```
+
+The host injects a trusted LocalProfile into createProductionRuntime. It supplies a fixed loopback endpoint, supported requirements, service permissions, subject and event keys, authorization checks, a fake service factory and development cases. New domains need their own verified contracts and test cases. The model receives sanitized data, the plan schema and declarative contract definitions. It cannot register a service or activate a version. The scripted responses in simulator/products.ts are test inputs. No model runs on delivery.
+
+Plan schema 1 supports 16 flows, 12 ordered steps per flow, four service calls and one approval per flow. Plans are limited to 64 KiB and deliveries and decoded service responses to 32 KiB. The first matching flow wins by lowest referenced rule priority, then declaration order. Both `when` and the exception guard `unless` must be boolean. Expressions allow one binary operation over literals or own-property references to input, state or the last result. Paths allow up to five safe components. Current service and delivery contracts admit flat required strings, integers and booleans. Operators are eq, ne, gt, lt, contains, and, or, add, sub and mul. Integers and arithmetic results are bounded to ±10¹². Steps set state, schedule an interval, call a capability, request approval or escalate. Responses use handled, deferred or rejected. Unsupported instructions, loops, arbitrary code, extra fields, free-form rule exceptions, unknown requirements and generic monetary decisions block execution or build.
+
+The application gateway in src/execution/engine.ts enforces the active run, pinned product/version, trusted tool definitions, argument bindings, approval, locks and schema checks. The builder compares raw tools/list schemas to the sanitized mold and trusted definitions. Redaction differences block the build. Factory tools never become application capabilities. Only the host holds the app token. WorldClient uses one attempt with a three-second timeout for application calls.
+
+## Fictional contracts and recovery
+
+- North Mill reports machine.fault with asset, fault_id and hazard. A routine event assigns a technician. A hazard locks the asset, notifies safety and obtains a permit ID. The local approval.decided callback must match run, product, version, delivery, subject, action, approval_id and authorized by value. Only an approved decision from officer permits cleared_dispatch. Rejection leaves the lock in place. Replays preserve the initial deferred response. Approval identity is asserted by the trusted callback channel. These are fictional nonfinancial contracts.
+- schedule.inspect supplies asset and tick. The first due date follows assignment or clearance. A valid tick at or after due time advances from virtual_now by 1–3650 whole 24-hour days after successful execution. A new interval affects new calculations. Previously stored dates remain until recalculated. No background timer triggers a mutation.
+- Cedar Library supplies isbn, reservation and stock in copy.request. Positive stock reserves one copy and records remaining stock. Zero joins a queue and records its reference. Stock is authoritative per event. The two services have distinct idempotent operations.
+- The fixtures deduplicate writes by idempotency_key. The engine serializes operations per product, records intent before dispatch, and checkpoints confirmations and step positions. The key hashes run, product, version, delivery, flow and step. Unconfirmed calls block their subject. No automatic retries or alternative mutations occur. After checking the service contract, a trusted local operator can use the active context's implementation().engine.resume(requestId) for a pending or uncertain job with the same key. No exactly-once guarantee applies to arbitrary external systems.
+
+## Private storage and activation
+
+Under runtime-v1/&lt;run hash&gt;/products/&lt;run hash&gt;/&lt;product hash&gt;/ the molds directory retains the original history. builds/&lt;version&gt;/ records stages and failure diagnostics. implementations/&lt;version&gt;/ contains manifest, executable-plan, service-contracts, traceability and verification-report JSON files. A staging directory is renamed after verification. Only complete version directories can load. activation/active.json holds a checked history and private-state.json holds replay results, jobs, approvals, confirmations, locks and schedules. Keep private files local. One process owns each store. Hashes detect inconsistencies and require trusted storage. They cannot prove semantic correctness or protect against a writer replacing every file.
+
+Use runtime.activateLocal("1.0.0", null) then runtime.activateLocal("2.0.0", "1.0.0") from the trusted simulator host after successful builds. No transport exposes promotion. The expected parent and fingerprints must match. In-flight work and approvals retain their original version. M2 roots revisions at the accepted mold, so follow-on changes after promoting a revision are explicitly refused. Reopening a runtime requires the same profile and available service. The demo exports reviewed examples and discards its private store.
+
+## Planning budget and evidence
+
+Discovery and implementation share a synchronous per-run reservation ledger. The first metered reservation pins the budget. Both budget and ceiling are positive decimal USD with up to six fractional digits, compared as integer microdollars. Uncertain calls retain their full reservation. A reported overcharge blocks later dispatch. Calls are limited to 124 per order including at most two planning attempts. Interviews remain capped at 60 reservations. A conflict remains open until an original source gives an explicit correction tied to its ID. The rule must cite that correction and use the replacement. Unattributed conflicts block building. Detection of natural-language contradictions is heuristic.
+
+## Discovery-only M2 example
 
 After `npm ci`, run these commands with a Node version supporting `--import tsx` and local loopback sockets.
 
@@ -13,7 +59,7 @@ node --import tsx --test tests/discovery.test.ts
 
 The first command prints a fresh temporary output directory. To choose your own empty export directory, pass its path after `simulator/discover.ts`. Existing files are protected. The fixture uses an in-process scripted provider and a local HTTP MCP service. No API key is needed. Run outside a metered sandbox if you have no authoritative model budget configuration.
 
-See the [complete initial conversation](examples/maintenance/desk.json), [accepted mold](examples/maintenance/1.0.0.json), [change conversation](examples/maintenance/revise.json) and [candidate revision](examples/maintenance/2.0.0.json). These scripted examples show an inspection interval changing from 14 days to seven. The lockout rule stays intact. No maintenance application was built.
+See the [complete initial conversation](examples/maintenance/desk.json), [accepted mold](examples/maintenance/1.0.0.json), [change conversation](examples/maintenance/revise.json) and [candidate revision](examples/maintenance/2.0.0.json). These scripted examples show an inspection interval changing from 14 days to seven. The lockout rule stays intact. This older example stops at discovery. The M3 demo above supplies the additional contracts needed for execution.
 
 ## Production discovery
 
@@ -29,7 +75,7 @@ HTTP or relay → run-bound OrderManager → background production workflow
                                  evidence → compiler → immutable mold
 ```
 
-For an unfamiliar client, submit a normal Factory request with model configuration present. Acknowledgement stays asynchronous. A ready mold is saved, then the order reports Factory `failed` with an implementation-pending note because no executable exists. Inspect `order_status` and the mold's `completeness`. A blocked specification, bad configuration or exhausted budget also produces a failure note. No arbitrary client reaches Halden policy initialization, delivery routing or release notification.
+For an unfamiliar client, submit a normal Factory request with model configuration present. Acknowledgement stays asynchronous. Without an injected local profile, the workflow saves the mold and reports missing trusted contracts. Even a verified local candidate reports Factory `failed` with a candidate note because external deployment is unavailable. Inspect `order_status` and the mold's `completeness`. A blocked specification, bad configuration or exhausted budget also produces a failure note. No arbitrary client reaches Halden policy initialization, delivery routing or release notification.
 
 The exact client name `Halden Trail` selects the M1 compatibility path by default. Set `HALDEN_COMPAT=off` to disable it. Set `DISCOVERY_MODE=model` to use generic discovery for Halden as well. The model path only applies a single confirmed `approval limit` rule with the exact action form `The approval limit is $150.`, allowing whole-dollar limits up to $250. Other values in that range are read from evidence. This is a narrow adapter for the existing prebuilt application. Additional rules or unsupported interfaces can prevent deployment. Model-based revisions remain separate candidates. Legacy mode retains the original policy and change parser with a visibly labeled interview.
 
@@ -41,8 +87,8 @@ Configure through private environment variables. Never put values in orders or s
 | --- | --- |
 | `MODEL_ID` | Required provider model identifier |
 | `MODEL_BASE_URL`, `MODEL_API_KEY` | Local configuration for an OpenAI-compatible base URL including its API prefix and a key |
-| `SIMHOURS_MODEL_OPENAI_BASE_URL`, `SIMHOURS_MODEL_API_KEY` | Sandbox configuration. If any sandbox setting is present the local endpoint and key are ignored |
-| `SIMHOURS_BUDGET_USD` | Positive run budget. When present, model dispatch requires a known cost ceiling |
+| `SIMHOURS_MODEL_OPENAI_BASE_URL`, `SIMHOURS_MODEL_API_KEY` | Sandbox configuration. If either sandbox provider setting is present the local endpoint and key are ignored |
+| `SIMHOURS_BUDGET_USD` | Required run budget for metered providers, including the OpenAI-compatible adapter |
 | `MODEL_MAX_REQUEST_USD` | Operator-supplied, authoritative maximum charge per request, including input and output. Leave unset if unknown. Never use an estimate |
 | `DISCOVERY_TIMEOUT_MS` | Default 120000, maximum 3600000, bounded by the active run deadline |
 | `DISCOVERY_MODEL_CALLS` | Default and maximum 124 calls per order, including repairs |

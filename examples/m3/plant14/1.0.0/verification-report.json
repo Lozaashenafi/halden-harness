@@ -1,0 +1,75 @@
+{
+  "kind": "local development",
+  "independent": false,
+  "passed": true,
+  "cases": [
+    {
+      "id": "routine",
+      "status": "handled",
+      "steps": [
+        "dispatch",
+        "start"
+      ],
+      "rules": [
+        "R1",
+        "I1"
+      ]
+    },
+    {
+      "id": "early",
+      "status": "rejected",
+      "steps": [],
+      "rules": []
+    },
+    {
+      "id": "due",
+      "status": "handled",
+      "steps": [
+        "advance",
+        "inspect"
+      ],
+      "rules": [
+        "I1"
+      ]
+    },
+    {
+      "id": "B",
+      "status": "deferred",
+      "steps": [
+        "lock",
+        "notify",
+        "request",
+        "clear",
+        "restart"
+      ],
+      "rules": [
+        "S1",
+        "I1"
+      ]
+    },
+    {
+      "id": "C",
+      "status": "deferred",
+      "steps": [
+        "lock",
+        "notify",
+        "request"
+      ],
+      "rules": [
+        "S1"
+      ]
+    },
+    {
+      "id": "locked",
+      "status": "rejected",
+      "steps": [],
+      "rules": []
+    },
+    {
+      "id": "outage",
+      "status": "rejected",
+      "steps": [],
+      "rules": []
+    }
+  ]
+}

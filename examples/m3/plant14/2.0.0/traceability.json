@@ -1,0 +1,104 @@
+[
+  {
+    "rule": "R1",
+    "flow": "routine",
+    "step": "dispatch",
+    "evidence": [
+      "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#3"
+    ],
+    "cases": [
+      "routine"
+    ]
+  },
+  {
+    "rule": "I1",
+    "flow": "routine",
+    "step": "start",
+    "evidence": [
+      "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+    ],
+    "cases": [
+      "routine"
+    ]
+  },
+  {
+    "rule": "S1",
+    "flow": "hazard",
+    "step": "lock",
+    "evidence": [
+      "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+    ],
+    "cases": [
+      "B",
+      "C"
+    ]
+  },
+  {
+    "rule": "S1",
+    "flow": "hazard",
+    "step": "notify",
+    "evidence": [
+      "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+    ],
+    "cases": [
+      "B",
+      "C"
+    ]
+  },
+  {
+    "rule": "S1",
+    "flow": "hazard",
+    "step": "request",
+    "evidence": [
+      "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+    ],
+    "cases": [
+      "B",
+      "C"
+    ]
+  },
+  {
+    "rule": "S1",
+    "flow": "hazard",
+    "step": "clear",
+    "evidence": [
+      "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+    ],
+    "cases": [
+      "B"
+    ]
+  },
+  {
+    "rule": "I1",
+    "flow": "hazard",
+    "step": "restart",
+    "evidence": [
+      "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+    ],
+    "cases": [
+      "B"
+    ]
+  },
+  {
+    "rule": "I1",
+    "flow": "check",
+    "step": "advance",
+    "evidence": [
+      "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+    ],
+    "cases": [
+      "due"
+    ]
+  },
+  {
+    "rule": "I1",
+    "flow": "check",
+    "step": "inspect",
+    "evidence": [
+      "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+    ],
+    "cases": [
+      "due"
+    ]
+  }
+]

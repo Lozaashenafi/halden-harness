@@ -1,0 +1,348 @@
+{
+  "runId": "library-run",
+  "productId": "desk",
+  "orderId": "desk",
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "parent": null,
+  "client": "Cedar Library",
+  "request": "Fulfil book reservations",
+  "created": "2026-12-18T07:25:35.609Z",
+  "disposition": "accepted",
+  "context": {
+    "brief": "Reserve available books",
+    "virtualTime": "2026-01-02T12:00:00Z",
+    "people": [
+      {
+        "id": "shelf-83",
+        "role": "Librarian"
+      }
+    ],
+    "tools": [
+      {
+        "name": "book_hold",
+        "description": "book hold",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "isbn",
+            "reservation",
+            "idempotency_key"
+          ],
+          "properties": {
+            "isbn": {
+              "type": "string"
+            },
+            "reservation": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      {
+        "name": "queue_join",
+        "description": "queue join",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "isbn",
+            "reservation",
+            "idempotency_key"
+          ],
+          "properties": {
+            "isbn": {
+              "type": "string"
+            },
+            "reservation": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "runId": "library-run",
+      "productId": "desk",
+      "orderId": "desk",
+      "personaId": "shelf-83",
+      "question": "How does stock determine reservation fulfilment?",
+      "requirement": "availability",
+      "reason": "Confirm availability with its owner",
+      "priority": "normal",
+      "id": "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1",
+      "sequence": 1,
+      "role": "Librarian",
+      "time": "2026-12-18T07:25:35.593Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Hold one copy when stock is positive. Otherwise join the queue."
+    }
+  ],
+  "specification": {
+    "objective": "Manage book reservations",
+    "functional": [
+      "Reserve or enqueue"
+    ],
+    "constraints": [
+      "Stock cannot be negative"
+    ],
+    "services": [
+      {
+        "name": "book_hold",
+        "purpose": "book hold",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      },
+      {
+        "name": "queue_join",
+        "purpose": "queue join",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      }
+    ],
+    "application": {
+      "deliveries": [
+        {
+          "kind": "copy.request",
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "isbn",
+              "reservation",
+              "stock"
+            ],
+            "properties": {
+              "isbn": {
+                "type": "string"
+              },
+              "reservation": {
+                "type": "string"
+              },
+              "stock": {
+                "type": "integer"
+              }
+            }
+          },
+          "response": "Held or queued"
+        }
+      ],
+      "schedules": [],
+      "webhooks": [],
+      "state": [
+        "Remaining copies",
+        "Queue reference"
+      ],
+      "virtualTime": "Order requests by event time",
+      "health": "Respond synchronously"
+    },
+    "verification": {
+      "metrics": [
+        "Reservations served"
+      ],
+      "acceptance": [
+        "Queue unavailable titles"
+      ],
+      "coverage": [
+        "Both stock branches"
+      ],
+      "invariants": [
+        "Never hold unavailable copies"
+      ],
+      "examples": [
+        {
+          "example": "Hold one copy when stock is positive. Otherwise join the queue.",
+          "evidence": "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+        }
+      ],
+      "duplicates": [
+        "Replay reservation"
+      ],
+      "failures": [
+        "Catalog unavailable"
+      ]
+    },
+    "reason": "Hold one copy when stock is positive. Otherwise join the queue.",
+    "evidence": [
+      "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+    ]
+  },
+  "services": [
+    {
+      "name": "book_hold",
+      "purpose": "book hold",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "isbn",
+          "reservation",
+          "idempotency_key"
+        ],
+        "properties": {
+          "isbn": {
+            "type": "string"
+          },
+          "reservation": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "queue_join",
+      "purpose": "queue join",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "isbn",
+          "reservation",
+          "idempotency_key"
+        ],
+        "properties": {
+          "isbn": {
+            "type": "string"
+          },
+          "reservation": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  ],
+  "rules": [
+    {
+      "id": "B1",
+      "requirement": "availability",
+      "condition": "Stock availability",
+      "action": "Hold one copy when stock is positive. Otherwise join the queue.",
+      "exceptions": [],
+      "priority": 1,
+      "precedence": "Stock first",
+      "approvals": [],
+      "escalation": [],
+      "source": "confirmed",
+      "evidence": [
+        "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+      ],
+      "reason": "Confirm availability with its owner"
+    }
+  ],
+  "changes": [
+    {
+      "id": "B1",
+      "type": "added",
+      "reason": "Confirm availability with its owner",
+      "evidence": [
+        "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "spec",
+      "source": "derived",
+      "requirement": "Manage book reservations",
+      "reason": "Hold one copy when stock is positive. Otherwise join the queue.",
+      "evidence": [
+        "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+      ]
+    },
+    {
+      "id": "1.0.0/rule/B1",
+      "source": "confirmed",
+      "requirement": "availability",
+      "reason": "Confirm availability with its owner",
+      "evidence": [
+        "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+      ]
+    }
+  ],
+  "completeness": {
+    "confirmed": [
+      "B1"
+    ],
+    "defaults": [],
+    "unresolved": [],
+    "contradictions": [],
+    "unverifiedTools": [],
+    "ready": true
+  }
+}

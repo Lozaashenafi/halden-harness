@@ -121,13 +121,22 @@ export function script(input: any) {
 }
 export const scripted = new ScriptedProvider(script);
 
-export async function plant(interval = 14) {
+export async function plant(
+  interval = 14,
+  adapter?: {
+    tools: { name: string; description: string; inputSchema: any; outputSchema: any }[];
+    library: boolean;
+    call: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  },
+) {
   const calls: string[] = [];
-  const people = [
-    { id: "watch-9", role: "Safety lead" },
-    { id: "planner-41", role: "Maintenance planner" },
-  ];
-  const tools = [
+  const people = adapter?.library
+    ? [{ id: "shelf-83", role: "Librarian" }]
+    : [
+        { id: "watch-9", role: "Safety lead" },
+        { id: "planner-41", role: "Maintenance planner" },
+      ];
+  const tools = adapter?.tools ?? [
     {
       name: "plant_assign",
       description: "Schedule a technician",
@@ -140,7 +149,11 @@ export async function plant(interval = 14) {
     let body = "";
     for await (const part of req) body += part;
     const { id, method, params } = JSON.parse(body);
-    if (req.headers.authorization !== "Bearer fixture-factory") {
+    const application =
+      adapter && method === "tools/call" && adapter.tools.some((t) => t.name === params.name);
+    if (
+      req.headers.authorization !== (application ? "Bearer fixture-app" : "Bearer fixture-factory")
+    ) {
       res.writeHead(403);
       res.end();
       return;
@@ -148,16 +161,28 @@ export async function plant(interval = 14) {
     const op = method === "tools/list" ? method : params.name;
     calls.push(op);
     const arg = params.arguments;
-    const data =
-      op === "view"
-        ? { people, brief: "Keep machines safe", virtual_time: "2026-01-02T12:00:00Z" }
+    const data = application
+      ? await adapter!.call(op, arg)
+      : op === "view"
+        ? {
+            people,
+            brief: adapter?.library ? "Reserve available books" : "Keep machines safe",
+            virtual_time: "2026-01-02T12:00:00Z",
+          }
         : op === "ask_person"
           ? {
               persona_id: arg.persona_id,
-              reply:
-                arg.persona_id === people[0].id
-                  ? safety
-                  : "Inspect every " + (arg.question.includes("revised") ? 7 : interval) + " days.",
+              reply: adapter?.library
+                ? "Hold one copy when stock is positive. Otherwise join the queue."
+                : adapter && arg.question.includes("routine dispatch")
+                  ? "Assign a technician directly for an unlocked non-hazardous fault."
+                  : arg.persona_id === people[0].id
+                    ? adapter
+                      ? safety + " Keep denied assets locked. Dispatch only after clearance."
+                      : safety
+                    : "Inspect every " +
+                      (arg.question.includes("revised") ? 7 : interval) +
+                      " days.",
             }
           : null;
     res.setHeader("content-type", "application/json");

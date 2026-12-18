@@ -1,0 +1,840 @@
+{
+  "runId": "plant-run",
+  "productId": "desk",
+  "orderId": "revise",
+  "schemaVersion": 1,
+  "version": "2.0.0",
+  "parent": "1.0.0",
+  "client": "North Mill",
+  "request": "Shorten the inspection interval. Ask the planner for the new cadence.",
+  "created": "2026-12-18T07:25:34.722Z",
+  "disposition": "candidate",
+  "context": {
+    "brief": "Keep machines safe",
+    "virtualTime": "2026-01-02T12:00:00Z",
+    "people": [
+      {
+        "id": "watch-9",
+        "role": "Safety lead"
+      },
+      {
+        "id": "planner-41",
+        "role": "Maintenance planner"
+      }
+    ],
+    "tools": [
+      {
+        "name": "plant_assign",
+        "description": "plant assign",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset",
+            "fault_id",
+            "idempotency_key"
+          ],
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "fault_id": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      {
+        "name": "plant_lock",
+        "description": "plant lock",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset",
+            "fault_id",
+            "idempotency_key"
+          ],
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "fault_id": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      {
+        "name": "safety_notify",
+        "description": "safety notify",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset",
+            "fault_id",
+            "idempotency_key"
+          ],
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "fault_id": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      {
+        "name": "safety_request",
+        "description": "safety request",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset",
+            "fault_id",
+            "idempotency_key"
+          ],
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "fault_id": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "approval_id"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "approval_id": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "cleared_dispatch",
+        "description": "cleared dispatch",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset",
+            "fault_id",
+            "idempotency_key"
+          ],
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "fault_id": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      {
+        "name": "inspect_asset",
+        "description": "inspect asset",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asset",
+            "tick",
+            "idempotency_key"
+          ],
+          "properties": {
+            "asset": {
+              "type": "string"
+            },
+            "tick": {
+              "type": "string"
+            },
+            "idempotency_key": {
+              "type": "string"
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "runId": "plant-run",
+      "productId": "desk",
+      "orderId": "desk",
+      "personaId": "watch-9",
+      "question": "What must happen if a technician finds exposed wiring?",
+      "requirement": "safety lockout",
+      "reason": "Confirm safety lockout with its owner",
+      "priority": "high",
+      "id": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1",
+      "sequence": 1,
+      "role": "Safety lead",
+      "time": "2026-12-18T07:25:34.161Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Isolate exposed wiring and notify the safety officer. Require their clearance. Keep denied assets locked. Dispatch only after clearance."
+    },
+    {
+      "runId": "plant-run",
+      "productId": "desk",
+      "orderId": "desk",
+      "personaId": "planner-41",
+      "question": "After the safety team says “Isolate exposed wiring and notify the safety officer. Require their clearance. Keep denied assets locked. Dispatch only after clearance.” how often do we inspect cleared machines?",
+      "requirement": "inspection interval",
+      "reason": "Confirm inspection interval with its owner",
+      "priority": "normal",
+      "id": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2",
+      "sequence": 2,
+      "role": "Maintenance planner",
+      "time": "2026-12-18T07:25:34.180Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Inspect every 14 days."
+    },
+    {
+      "runId": "plant-run",
+      "productId": "desk",
+      "orderId": "desk",
+      "personaId": "planner-41",
+      "question": "What is the routine dispatch policy?",
+      "requirement": "routine dispatch",
+      "reason": "Confirm routine dispatch with its owner",
+      "priority": "normal",
+      "id": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#3",
+      "sequence": 3,
+      "role": "Maintenance planner",
+      "time": "2026-12-18T07:25:34.196Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Assign a technician directly for an unlocked non-hazardous fault."
+    },
+    {
+      "runId": "plant-run",
+      "productId": "desk",
+      "orderId": "revise",
+      "personaId": "planner-41",
+      "question": "What is the revised inspection interval?",
+      "requirement": "inspection interval",
+      "reason": "Confirm inspection interval with its owner",
+      "priority": "normal",
+      "id": "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1",
+      "sequence": 1,
+      "role": "Maintenance planner",
+      "time": "2026-12-18T07:25:34.704Z",
+      "model": "scripted-fixture",
+      "outcome": "answered",
+      "answer": "Inspect every 7 days."
+    }
+  ],
+  "specification": {
+    "objective": "Route equipment faults and schedule inspections",
+    "functional": [
+      "Lock and escalate hazardous faults",
+      "Assign routine work",
+      "Inspect on schedule"
+    ],
+    "constraints": [
+      "Use virtual time"
+    ],
+    "services": [
+      {
+        "name": "plant_assign",
+        "purpose": "plant assign",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      },
+      {
+        "name": "plant_lock",
+        "purpose": "plant lock",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      },
+      {
+        "name": "safety_notify",
+        "purpose": "safety notify",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      },
+      {
+        "name": "safety_request",
+        "purpose": "safety request",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      },
+      {
+        "name": "cleared_dispatch",
+        "purpose": "cleared dispatch",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      },
+      {
+        "name": "inspect_asset",
+        "purpose": "inspect asset",
+        "scope": "app",
+        "behavior": "write",
+        "idempotency": "Replay by idempotency_key",
+        "onError": "Stop on unconfirmed response"
+      }
+    ],
+    "application": {
+      "deliveries": [
+        {
+          "kind": "machine.fault",
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "asset",
+              "fault_id",
+              "hazard"
+            ],
+            "properties": {
+              "asset": {
+                "type": "string"
+              },
+              "fault_id": {
+                "type": "string"
+              },
+              "hazard": {
+                "type": "boolean"
+              }
+            }
+          },
+          "response": "Assign or wait for safety clearance"
+        },
+        {
+          "kind": "schedule.inspect",
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "asset",
+              "tick"
+            ],
+            "properties": {
+              "asset": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "string"
+              }
+            }
+          },
+          "response": "Inspect when due"
+        }
+      ],
+      "schedules": [
+        "Inspect by interval rule"
+      ],
+      "webhooks": [
+        "approval.decided"
+      ],
+      "state": [
+        "Fault IDs",
+        "Inspection dates"
+      ],
+      "virtualTime": "Use delivery time",
+      "health": "Respond while dispatch is pending"
+    },
+    "verification": {
+      "metrics": [
+        "All reported hazards escalated"
+      ],
+      "acceptance": [
+        "Assign routine work once"
+      ],
+      "coverage": [
+        "Cover every active rule"
+      ],
+      "invariants": [
+        "Never dispatch unsafe equipment"
+      ],
+      "examples": [
+        {
+          "example": "Isolate exposed wiring and notify the safety officer. Require their clearance. Keep denied assets locked. Dispatch only after clearance.",
+          "evidence": "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+        }
+      ],
+      "duplicates": [
+        "Replay fault ID"
+      ],
+      "failures": [
+        "Dispatch unavailable"
+      ]
+    },
+    "reason": "Implement fault routing, clearance and periodic inspection",
+    "evidence": [
+      "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1",
+      "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2"
+    ]
+  },
+  "services": [
+    {
+      "name": "plant_assign",
+      "purpose": "plant assign",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "plant_lock",
+      "purpose": "plant lock",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "safety_notify",
+      "purpose": "safety notify",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "safety_request",
+      "purpose": "safety request",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "approval_id"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "approval_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "cleared_dispatch",
+      "purpose": "cleared dispatch",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "inspect_asset",
+      "purpose": "inspect asset",
+      "scope": "app",
+      "behavior": "write",
+      "idempotency": "Replay by idempotency_key",
+      "onError": "Stop on unconfirmed response",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "tick",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "tick": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  ],
+  "rules": [
+    {
+      "id": "S1",
+      "requirement": "safety lockout",
+      "condition": "Exposed wiring",
+      "action": "Isolate exposed wiring and notify the safety officer. Require their clearance. Keep denied assets locked. Dispatch only after clearance.",
+      "exceptions": [],
+      "priority": 1,
+      "precedence": "Safety takes precedence over routine work",
+      "approvals": [
+        "Safety officer clearance"
+      ],
+      "escalation": [
+        "Notify safety officer"
+      ],
+      "source": "confirmed",
+      "evidence": [
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+      ],
+      "reason": "Confirm safety lockout with its owner"
+    },
+    {
+      "id": "I1",
+      "requirement": "inspection interval",
+      "condition": "Scheduled inspection due",
+      "action": "Inspect every 7 days.",
+      "exceptions": [],
+      "priority": 2,
+      "precedence": "Safety takes precedence over routine work",
+      "approvals": [],
+      "escalation": [],
+      "source": "confirmed",
+      "evidence": [
+        "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+      ],
+      "reason": "Planner confirmed the requested change"
+    },
+    {
+      "id": "R1",
+      "requirement": "routine dispatch",
+      "condition": "Unlocked non-hazardous fault",
+      "action": "Assign a technician directly for an unlocked non-hazardous fault.",
+      "exceptions": [],
+      "priority": 3,
+      "precedence": "Safety takes precedence over routine work",
+      "approvals": [],
+      "escalation": [],
+      "source": "confirmed",
+      "evidence": [
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#3"
+      ],
+      "reason": "Confirm routine dispatch with its owner"
+    }
+  ],
+  "changes": [
+    {
+      "id": "I1",
+      "type": "modified",
+      "reason": "Planner confirmed the requested change",
+      "evidence": [
+        "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "spec",
+      "source": "derived",
+      "requirement": "Route equipment faults and schedule inspections",
+      "reason": "Implement fault routing, clearance and periodic inspection",
+      "evidence": [
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1",
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2"
+      ]
+    },
+    {
+      "id": "1.0.0/rule/S1",
+      "source": "confirmed",
+      "requirement": "safety lockout",
+      "reason": "Confirm safety lockout with its owner",
+      "evidence": [
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#1"
+      ]
+    },
+    {
+      "id": "1.0.0/rule/I1",
+      "source": "confirmed",
+      "requirement": "inspection interval",
+      "reason": "Confirm inspection interval with its owner",
+      "evidence": [
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#2"
+      ]
+    },
+    {
+      "id": "1.0.0/rule/R1",
+      "source": "confirmed",
+      "requirement": "routine dispatch",
+      "reason": "Confirm routine dispatch with its owner",
+      "evidence": [
+        "35133a31f1e966047065e3244468125a734e7694c8fbbb6b9743e3b006d75ef5#3"
+      ]
+    },
+    {
+      "id": "2.0.0/rule/I1",
+      "source": "confirmed",
+      "requirement": "inspection interval",
+      "reason": "Planner confirmed the requested change",
+      "evidence": [
+        "e4104dfd879daff7cf211194dcef60c166647feb39ea8785f8afcafc281b0498#1"
+      ]
+    }
+  ],
+  "completeness": {
+    "confirmed": [
+      "S1",
+      "I1",
+      "R1"
+    ],
+    "defaults": [],
+    "unresolved": [],
+    "contradictions": [],
+    "unverifiedTools": [],
+    "ready": true
+  }
+}

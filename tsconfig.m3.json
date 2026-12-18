@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "noEmit": true },
+  "include": [
+    "src/**/*.ts",
+    "tests/implementation.test.ts",
+    "simulator/products.ts",
+    "simulator/build-and-run.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

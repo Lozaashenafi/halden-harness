@@ -1,0 +1,35 @@
+{
+  "kind": "local development",
+  "independent": false,
+  "passed": true,
+  "cases": [
+    {
+      "id": "available",
+      "status": "handled",
+      "steps": [
+        "reserve",
+        "inventory"
+      ],
+      "rules": [
+        "B1"
+      ]
+    },
+    {
+      "id": "empty",
+      "status": "handled",
+      "steps": [
+        "enqueue",
+        "remember"
+      ],
+      "rules": [
+        "B1"
+      ]
+    },
+    {
+      "id": "invalid",
+      "status": "rejected",
+      "steps": [],
+      "rules": []
+    }
+  ]
+}

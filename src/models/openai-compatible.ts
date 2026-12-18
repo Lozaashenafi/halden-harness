@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ModelFailure, type Provider, type Request } from "./provider.js";
 
 export class OpenAICompatible implements Provider {
+  readonly metered = true;
   private endpoint: URL;
   #key: string;
   constructor(
@@ -62,8 +63,15 @@ export class OpenAICompatible implements Provider {
             .nullish(),
         })
         .parse(await res.json());
+      // Preserve usage even if the generated JSON needs repair.
+      let output: unknown;
+      try {
+        output = JSON.parse(body.choices[0]!.message.content);
+      } catch {
+        output = null;
+      }
       return {
-        output: JSON.parse(body.choices[0]!.message.content),
+        output,
         meta: {
           requestId: body.id,
           inputTokens: body.usage?.prompt_tokens,
@@ -79,9 +87,7 @@ export class OpenAICompatible implements Provider {
 
 export function configuredProvider(env = process.env) {
   const sandbox =
-    env.SIMHOURS_MODEL_OPENAI_BASE_URL !== undefined ||
-    env.SIMHOURS_MODEL_API_KEY !== undefined ||
-    env.SIMHOURS_BUDGET_USD !== undefined;
+    env.SIMHOURS_MODEL_OPENAI_BASE_URL !== undefined || env.SIMHOURS_MODEL_API_KEY !== undefined;
   const base = sandbox ? env.SIMHOURS_MODEL_OPENAI_BASE_URL : env.MODEL_BASE_URL;
   const key = sandbox ? env.SIMHOURS_MODEL_API_KEY : env.MODEL_API_KEY;
   if (process.env.NODE_TEST_CONTEXT || !base || !key || !env.MODEL_ID)

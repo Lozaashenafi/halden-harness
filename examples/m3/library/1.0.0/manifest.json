@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "run": "library-run",
+  "product": "desk",
+  "implementation": "1.0.0",
+  "moldVersion": "1.0.0",
+  "moldFingerprint": "c3684cef0f4f686cd797ddf9fa3ec14d6d7ee5bf042520b600d28b070397650e",
+  "executableFingerprint": "bfcef035db06ed01b0ed8e95bbc8e24497540c20ea6dbaa3339fb6dd8f720462",
+  "bundleFingerprint": "5ac7cc55ab3458121ba4203de8c01c6b48e28a2d32b98d302a2fb6e96288ef00",
+  "parent": null,
+  "status": "candidate",
+  "verification": "local development",
+  "capabilities": [
+    "book_hold",
+    "queue_join"
+  ],
+  "unsupported": [],
+  "created": "2026-12-18T07:25:35.683Z"
+}

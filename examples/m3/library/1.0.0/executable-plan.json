@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "moldVersion": "1.0.0",
+  "unsupported": [],
+  "flows": [
+    {
+      "id": "hold",
+      "kind": "copy.request",
+      "when": {
+        "op": "gt",
+        "a": {
+          "from": "input",
+          "path": [
+            "stock"
+          ]
+        },
+        "b": 0
+      },
+      "unless": false,
+      "steps": [
+        {
+          "id": "reserve",
+          "rule": "B1",
+          "type": "call",
+          "tool": "book_hold",
+          "args": {
+            "isbn": {
+              "from": "input",
+              "path": [
+                "isbn"
+              ]
+            },
+            "reservation": {
+              "from": "input",
+              "path": [
+                "reservation"
+              ]
+            }
+          }
+        },
+        {
+          "id": "inventory",
+          "rule": "B1",
+          "type": "set",
+          "key": "remaining",
+          "value": {
+            "op": "sub",
+            "a": {
+              "from": "input",
+              "path": [
+                "stock"
+              ]
+            },
+            "b": 1
+          }
+        }
+      ],
+      "summary": "Held"
+    },
+    {
+      "id": "wait",
+      "kind": "copy.request",
+      "when": {
+        "op": "eq",
+        "a": {
+          "from": "input",
+          "path": [
+            "stock"
+          ]
+        },
+        "b": 0
+      },
+      "unless": false,
+      "steps": [
+        {
+          "id": "enqueue",
+          "rule": "B1",
+          "type": "call",
+          "tool": "queue_join",
+          "args": {
+            "isbn": {
+              "from": "input",
+              "path": [
+                "isbn"
+              ]
+            },
+            "reservation": {
+              "from": "input",
+              "path": [
+                "reservation"
+              ]
+            }
+          }
+        },
+        {
+          "id": "remember",
+          "rule": "B1",
+          "type": "set",
+          "key": "queued",
+          "value": {
+            "from": "input",
+            "path": [
+              "reservation"
+            ]
+          }
+        }
+      ],
+      "summary": "Queued"
+    }
+  ]
+}

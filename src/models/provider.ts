@@ -8,6 +8,7 @@ export const metadata = z.object({
   costUsd: z.number().nonnegative().optional(),
 });
 export interface Provider {
+  readonly metered?: boolean;
   readonly model: string;
   generate(request: Request): Promise<{ output: unknown; meta?: z.infer<typeof metadata> }>;
 }
@@ -41,6 +42,7 @@ export async function invoke(provider: Provider, request: Request) {
   }
 }
 export class ScriptedProvider implements Provider {
+  readonly metered = false;
   readonly model = "scripted-fixture";
   constructor(private script: (input: any) => unknown) {}
   async generate({ input }: Request) {

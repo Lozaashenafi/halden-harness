@@ -1,0 +1,44 @@
+{
+  "inputs": [
+    {
+      "request_id": "R",
+      "product_id": "desk",
+      "kind": "copy.request",
+      "virtual_now": "2026-01-02T12:00:00Z",
+      "payload": {
+        "reservation": "R",
+        "isbn": "Novel",
+        "stock": 2
+      }
+    },
+    {
+      "request_id": "Q",
+      "product_id": "desk",
+      "kind": "copy.request",
+      "virtual_now": "2026-01-02T12:00:00Z",
+      "payload": {
+        "reservation": "Q",
+        "isbn": "Novel",
+        "stock": 0
+      }
+    }
+  ],
+  "results": [
+    {
+      "request_id": "R",
+      "served_by_version": "1.0.0",
+      "status": "handled",
+      "summary": "Held"
+    },
+    {
+      "request_id": "Q",
+      "served_by_version": "1.0.0",
+      "status": "handled",
+      "summary": "Queued"
+    }
+  ],
+  "actions": [
+    "book_hold",
+    "queue_join"
+  ]
+}

@@ -1,0 +1,125 @@
+{
+  "requirements": {
+    "Reserve or enqueue": "B1"
+  },
+  "constraints": [
+    "Stock cannot be negative"
+  ],
+  "schedules": {},
+  "approvals": {},
+  "escalations": {},
+  "deliveries": {
+    "copy.request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "isbn",
+        "reservation",
+        "stock"
+      ],
+      "properties": {
+        "isbn": {
+          "type": "string"
+        },
+        "reservation": {
+          "type": "string"
+        },
+        "stock": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "subject": {
+    "copy.request": "isbn"
+  },
+  "event": {
+    "copy.request": "reservation"
+  },
+  "tools": {
+    "book_hold": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "isbn",
+          "reservation",
+          "idempotency_key"
+        ],
+        "properties": {
+          "isbn": {
+            "type": "string"
+          },
+          "reservation": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "mode": "write",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "isbn": "isbn",
+        "reservation": "reservation"
+      },
+      "rule": "B1"
+    },
+    "queue_join": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "isbn",
+          "reservation",
+          "idempotency_key"
+        ],
+        "properties": {
+          "isbn": {
+            "type": "string"
+          },
+          "reservation": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "mode": "write",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "isbn": "isbn",
+        "reservation": "reservation"
+      },
+      "rule": "B1"
+    }
+  }
+}

@@ -1,7 +1,8 @@
+import { register, clarify } from "./conflicts.js";
 import { z } from "zod";
 import { operationDeadline, WorldClient } from "../core/world-client.js";
 import type { OrderInput } from "../types/order.js";
-import { invoke, metadata, ModelFailure, type Provider } from "../models/provider.js";
+import { invoke, ModelFailure, type Provider } from "../models/provider.js";
 import { configuredProvider } from "../models/openai-compatible.js";
 import { compile, high } from "../mold/compiler.js";
 import { MoldStore } from "../mold/store.js";
@@ -59,7 +60,8 @@ export async function discoverAndCompile(
   if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 3600000) throw new ModelFailure("configuration");
   const deadline = Math.min(
     Date.now() + ms,
-    operationDeadline.getStore() ?? Date.parse(order.world.expires_at),
+    operationDeadline.getStore() ?? Infinity,
+    Date.parse(order.world.expires_at),
   );
   const signal = opts.signal ?? new AbortController().signal;
   const check = () => {
@@ -102,12 +104,12 @@ export async function discoverAndCompile(
     const rows = log.data.records;
     let repair: string | undefined;
     let clarification = false;
-    let conflicts = log.data.conflicts;
+    const conflicts = log.data.conflicts;
 
     for (;;) {
       check();
       opts.progress?.("Analysing discovery evidence. Questions used " + rows.length + "/60.");
-      const receipt = log.charge(model, limit);
+      const receipt = log.charge(model, limit, "discovery", provider.metered ?? true);
       let finalized: Mold | undefined;
       let proposal: z.infer<typeof response>;
       try {
@@ -128,15 +130,7 @@ export async function discoverAndCompile(
             repair,
           },
         });
-        const meta = metadata.parse(clean(result.meta ?? {}));
-        Object.assign(receipt, meta);
-        log.save();
-        if (
-          process.env.SIMHOURS_BUDGET_USD !== undefined &&
-          meta.costUsd !== undefined &&
-          meta.costUsd > Number(process.env.MODEL_MAX_REQUEST_USD)
-        )
-          throw new ModelFailure("budget");
+        log.recordUsage(receipt, clean(result.meta ?? {}));
         check();
         proposal = response.parse(clean(result.output));
         if (proposal.kind === "finish") {
@@ -146,22 +140,41 @@ export async function discoverAndCompile(
               !rows.some((a) => a.requirement === r.requirement && a.outcome === "answered") &&
               (r.priority === "high" || high(r.requirement)),
           );
+          for (const note of proposal.contradictions) {
+            const labels = [
+              ...new Set(
+                rows
+                  .filter((r) => note.toLowerCase().includes(r.requirement.toLowerCase()))
+                  .map((r) => r.requirement),
+              ),
+            ];
+            register(conflicts, rows, labels.length === 1 ? labels[0]! : "unattributed", note);
+          }
+          log.save();
+          const proposedRules = proposal.rules;
+          proposal.contradictions = conflicts
+            .filter(
+              (c) =>
+                c.status === "open" ||
+                !proposedRules.some(
+                  (r) =>
+                    r.requirement === c.requirement &&
+                    r.evidence.includes(c.resolution!) &&
+                    rows.find((e) => e.id === c.resolution)?.answer ===
+                      "Correction for " + c.id + ": " + r.action,
+                ),
+            )
+            .map((c) => c.description);
           if (
             !clarification &&
             rows.length < 60 &&
-            (proposal.contradictions.length || unresolved.length || conflicts.length)
+            (proposal.contradictions.length || unresolved.length)
           ) {
-            conflicts = log.data.conflicts = [
-              ...new Set([...conflicts, ...proposal.contradictions]),
-            ];
-            log.save();
             clarification = true;
             repair =
-              "Ask a targeted clarification about the conflicting or incomplete evidence before finishing.";
+              "Ask a targeted clarification. Original sources may state Correction for <conflict ID>: <replacement answer>.";
             continue;
           }
-          if (conflicts.length && !proposal.contradictions.length)
-            proposal.contradictions = conflicts;
           const candidate = compile(
             safeOrder,
             history.length + 1 + ".0.0",
@@ -199,11 +212,8 @@ export async function discoverAndCompile(
         if (result.persona_id && result.persona_id !== row.personaId) throw Error("Wrong persona");
         row.answer = result.reply;
         row.outcome = answered(result.reply) ? "answered" : "unanswered";
-        if (row.outcome === "answered" && clarification) {
-          // Resolution requires a fresh answer tied to the conflicting requirement.
-          if (rows.some((r) => r.id !== row.id && r.requirement === row.requirement))
-            conflicts = log.data.conflicts = [];
-        } else if (row.outcome === "answered") {
+        clarify(conflicts, rows, row);
+        if (row.outcome === "answered" && !conflicts.some((c) => c.resolution === row.id)) {
           const numbers = (s: string) => s.match(/\d+(?:\.\d+)?/g) ?? [];
           const nums = numbers(row.answer!);
           if (
@@ -216,7 +226,7 @@ export async function discoverAndCompile(
                 numbers(r.answer!)[0] !== nums[0],
             )
           )
-            conflicts.push("Conflicting values for " + row.requirement);
+            register(conflicts, rows, row.requirement, "Conflicting values for " + row.requirement);
         }
       } catch {
         row.outcome = "failed";

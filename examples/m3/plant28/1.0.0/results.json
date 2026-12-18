@@ -1,0 +1,47 @@
+{
+  "inputs": [
+    {
+      "request_id": "A1.0.0",
+      "product_id": "desk",
+      "kind": "machine.fault",
+      "virtual_now": "2026-01-02T12:00:00Z",
+      "payload": {
+        "asset": "A1.0.0",
+        "fault_id": "A1.0.0",
+        "hazard": false
+      }
+    },
+    {
+      "request_id": "B1.0.0",
+      "product_id": "desk",
+      "kind": "machine.fault",
+      "virtual_now": "2026-01-02T12:00:00Z",
+      "payload": {
+        "asset": "B1.0.0",
+        "fault_id": "B1.0.0",
+        "hazard": true
+      }
+    }
+  ],
+  "results": [
+    {
+      "request_id": "A1.0.0",
+      "served_by_version": "1.0.0",
+      "status": "handled",
+      "summary": "Assigned"
+    },
+    {
+      "request_id": "B1.0.0",
+      "served_by_version": "1.0.0",
+      "status": "deferred",
+      "summary": "Awaiting approval"
+    }
+  ],
+  "due": "2026-01-30T12:00:00.000Z",
+  "actions": [
+    "plant_assign",
+    "plant_lock",
+    "safety_notify",
+    "safety_request"
+  ]
+}

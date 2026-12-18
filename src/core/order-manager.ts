@@ -178,6 +178,14 @@ export class OrderManager {
     return { ...acknowledgment };
   }
 
+  originalOrder(product: string) {
+    return structuredClone(
+      [...this.ordersByOrderId.values()].find(
+        (r) => r.product_id === product && r.order.kind === "new_product",
+      )?.order,
+    );
+  }
+
   canChange(product: string, acceptedMold = false, client?: string) {
     const records = [...this.ordersByOrderId.values()].filter((r) => r.product_id === product);
     return (

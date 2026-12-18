@@ -1,3 +1,91 @@
+# Milestone 3 handover — local executable products
+
+## Starting point and scope
+
+Reviewed main at 79ec3cf after f174540 in halden-harness, origin https://github.com/Lozaashenafi/halden-harness.git. The initial checkout already had changes in order-manager, production-runtime, production-workflow, conversation-store and discovery/engine plus untracked conflicts, execution/engine, implementation/builder, implementation/schema and verification/local-verifier. The baseline below measures that working tree. This milestone extends those files. No existing test assertion changed. No dependencies were added.
+
+The M1 shared runtime receives orders and routes deliveries. M2 interviews and compiles evidence. The M3 provider proposes a constrained plan. The builder validates trusted bindings, runs the interpreter against isolated development cases and publishes a candidate by directory rename. A separate host operation activates it with a parent check. The local candidate never emits a generic release notification. Halden remains a distinct compatibility application. See README for the command, contracts, limits and recovery procedure.
+
+## File review
+
+| Files relative to repository | Change |
+| --- | --- |
+| src/core/order-manager.ts | Retrieve the original order for versioned delivery binding |
+| src/core/production-runtime.ts | Shared routing, local activation, callback binding and stale-base rejection |
+| src/core/production-workflow.ts | Invoke the builder asynchronously, separate interviews and preserve external release gate |
+| src/discovery/conflicts.ts, src/discovery/engine.ts | Per-conflict evidence, targeted corrections, deadline and shared charging |
+| src/discovery/conversation-store.ts | Persist stage, ceilings, usage and exact run reservations |
+| src/models/provider.ts, src/models/openai-compatible.ts | Metering declaration, preserve reported usage on malformed generated JSON |
+| src/implementation/schema.ts | Strict language, contract subset, eligibility, static coverage and capability checks |
+| src/implementation/builder.ts | Planning, one repair, artifact publication, loading, lineage and local activation |
+| src/execution/engine.ts | Deterministic interpretation, gateway, virtual scheduling, private state and approval continuation |
+| src/verification/local-verifier.ts | Isolated service and side-effect checks with evidence-to-case traces |
+| simulator/maintenance.ts, simulator/products.ts | Extended loopback service, two fictional domains, scripted plans and verification cases |
+| simulator/build-and-run.ts | Build and execute four local versions and export examples |
+| tests/implementation.test.ts, tsconfig.m3.json | Nineteen tests and a separate type check including M3 simulator and tests |
+| examples/m3/{plant14,plant28,library}/&lt;version&gt;/ | Four sets of evidence, mold, plan, manifest, contracts, trace, report and execution results |
+| README.md, CLAIMS.md | Operating guide and review evidence |
+
+## Commands and outcomes
+
+| Command | Starting tree | Final |
+| --- | --- | --- |
+| npm run build | Exit 2, TS7034 and TS7005 in local-verifier.ts | Exit 0 |
+| npm run build -- --noEmit | Not run | Exit 0 |
+| node_modules/.bin/tsc -p tsconfig.m3.json | Not present | Exit 0 |
+| npm test | 100/100, exit 0 | 119/119, exit 0 |
+| npm run relay:test | 18/18, exit 0 | 18/18, exit 0 |
+| npm run test:simulation | 9/9 scenarios, 83/83 checks, exit 0 | 9/9 scenarios, 83/83 checks, exit 0 |
+| node --import tsx --test tests/discovery.test.ts | 23/23, exit 0 | 23/23, exit 0 |
+| node --import tsx --test tests/implementation.test.ts | Not present | 19/19, exit 0 |
+| node --import tsx simulator/build-and-run.ts | Not present | Exit 0 during development |
+| node --import tsx simulator/build-and-run.ts examples/m3 | Not present | Exit 0, four version exports |
+| git diff --check | Not run | Exit 0 |
+
+The main suite includes relay, discovery and M3. Source builds cover src only. The additional configuration covers the M3 test, demo and fixture imports, excluding unrelated test and simulator files. Intermediate development failures included strict typing, a wrong product binding on revision reload and an outdated new conflict-count assertion after adding routine evidence. These were fixed before the final run.
+
+## Local results
+
+From 2026-01-02 12:00 UTC the North Mill root calculated January 16. Changing the interval reply alone to 28 days calculated January 30. The seven-day revision calculated January 9 after guarded activation. All three locked and escalated hazardous faults before requesting approval. The original plan remained intact. Cedar Library held a copy and queued the unavailable request. The exported reports are local development evidence. The scripts generate fresh timestamps so artifacts are behaviorally reproducible, without byte-for-byte identity.
+
+## Acceptance map
+
+M numbers refer to passing tests in tests/implementation.test.ts. D refers to tests/discovery.test.ts. P refers to the Halden production regression suite. All claims in this table are local.
+
+| Requested behaviors | Evidence and boundary |
+| --- | --- |
+| 1, 9, 37 | M01 discovery through delivery, no delivery model call |
+| 2, 7 | M02, M04, M12, D numeric conflict test. Blocked status, missing consistent evidence and open conflicts prevent use |
+| 3, 4, 12 | M02, M19 coverage, unsupported operators, bad bindings and unsupported requirements |
+| 5, 14, 15, 43 | M02, M03 one repair, unknown and Factory operations denied, hostile description |
+| 6 | M04 a fresh answer cannot clear conflicts and an explicit correction leaves unrelated conflicts open |
+| 8 | M05 exact persistent budget, planning exhaustion, overcharge stop. D missing ceiling test |
+| 10, 11, 13 | M06 wrong kind, invalid payload, timestamp and invalid output |
+| 16, 17 | M01, M02, M16 sanitized prompts, denied environment access, classification and raw schema mismatch |
+| 18, 19, 20 | M07 higher-priority safety, required approval, invalid callback fields, denial and duplicate handling |
+| 21, 22 | M06, M13, M17, M18 confirmed replay, lost confirmation, explicit same-key recovery, concurrent duplicates |
+| 23, 27, 32 | M07, M10, M17 reopened runtime, pinned pending approval, persisted due date and mutation intent |
+| 24, 25 | M09 altered manifest fingerprint and missing trace rejected |
+| 26 | M14 reused identifiers with different runs and distinct mutation keys |
+| 28, 30, 31 | M07 parent guard, preserved artifact, safety after promotion and old-version continuation |
+| 29 | M08 failed regression leaves root active |
+| 33, 34 | M10 separate 14 and 28 day builds and due ticks, M07 seven-day change |
+| 35 | M07 and verifier cases B, C and locked check clearance and denial |
+| 36 | M11 inventory decrement and waitlist |
+| 38 | M13 signed HTTP call and relay handler replay. Separate relay suite tests worker infrastructure |
+| 39, 46 | M01, M03, D unknown client and revision test. No execution from specification alone |
+| 40 | P and existing simulation checks preserve compatibility |
+| 41, 42 | M12 expired build, M15 close during planning, D deadline and cancellation tests |
+| 44, 45 | M01 and M07 development label, failed external release state and absence of release calls |
+
+## Limits and M4
+
+- Verified locally with scripted proposals, loopback services and trusted domain profiles. No external model, real endpoint, financial operation, Sim Hours attempt, deployment, independent examiner or release. The development verifier shares the interpreter and uses fixture expectations. It cannot establish that arbitrary natural-language requirements are complete.
+- Generic production scheduling, approvals, financial amount/unit validation, alternate contract dialects, authorization discovery and deployment are unsupported. Only the documented nonfinancial approvals are exercised. M13 uses a relay handler and a real signed HTTP server, without external relay infrastructure. Approval tests inject callbacks at the shared runtime boundary.
+- One filesystem writer per store, one active run and product per endpoint. The tests reopen runtime objects on disk while the fictional service stays available. They do not simulate disk failure, loss of service-side idempotency, malicious local writers, or distributed races. Uncertain jobs require explicit reconciliation. Closed or expired runs cannot dispatch through the runtime. No rollback or follow-on revision after the first promoted change. Unpublished staging directories may remain after failure.
+- Security relies on trusted host profiles, callback authentication, private local storage and bounded schemas. Hashes check consistency. A reviewer must vet new profiles and service behavior. Heuristic conflict discovery and redaction do not prove factual completeness or confidentiality.
+- M4 needs independent holdouts, verified external contracts, live release gates, provider cost reconciliation against an authoritative ledger, further revision lineage and crash/load testing. Historical claims below describe earlier milestones.
+
 # Milestone 2 handover — generic discovery
 
 Started with clean `main` at `f174540`. No live Sim Hours run, external model request, deployment, Git commit or push was performed. These results establish local discovery behavior. They make no prediction about Friday's scenario or score.

@@ -1,0 +1,46 @@
+[
+  {
+    "rule": "B1",
+    "flow": "hold",
+    "step": "reserve",
+    "evidence": [
+      "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+    ],
+    "cases": [
+      "available"
+    ]
+  },
+  {
+    "rule": "B1",
+    "flow": "hold",
+    "step": "inventory",
+    "evidence": [
+      "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+    ],
+    "cases": [
+      "available"
+    ]
+  },
+  {
+    "rule": "B1",
+    "flow": "wait",
+    "step": "enqueue",
+    "evidence": [
+      "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+    ],
+    "cases": [
+      "empty"
+    ]
+  },
+  {
+    "rule": "B1",
+    "flow": "wait",
+    "step": "remember",
+    "evidence": [
+      "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1"
+    ],
+    "cases": [
+      "empty"
+    ]
+  }
+]

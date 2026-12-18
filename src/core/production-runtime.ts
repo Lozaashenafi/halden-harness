@@ -1,3 +1,5 @@
+import { Artifacts } from "../implementation/builder.js";
+import type { LocalProfile } from "../verification/local-verifier.js";
 import type { Options } from "../discovery/engine.js";
 import { MoldStore } from "../mold/store.js";
 import fs from "node:fs";
@@ -37,7 +39,8 @@ export function createProductionRuntime({
   storageDir = storageRoot(),
   now = Date.now,
   discovery,
-}: { storageDir?: string; now?: () => number; discovery?: Options } = {}) {
+  local,
+}: { storageDir?: string; now?: () => number; local?: LocalProfile; discovery?: Options } = {}) {
   const root = path.join(storageDir, "runtime-v1");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const file = path.join(root, "runs.json");
@@ -78,6 +81,7 @@ export function createProductionRuntime({
       products,
       workflowStore,
       discovery,
+      local,
       signal: cancel.signal,
     });
     const orders = new OrderManager({
@@ -91,11 +95,21 @@ export function createProductionRuntime({
       products,
       resolveWorld: (id) => orders.getWorldForProduct(id),
     });
+    let generic: ReturnType<typeof createGeneric> | undefined;
+    function createGeneric() {
+      const original = orders.originalOrder(b.product);
+      if (!original || !local || original.client_name.trim() === "Halden Trail")
+        throw Error("Local implementation unavailable");
+      const artifacts = new Artifacts(dir, original, local);
+      const engine = artifacts.engine(() => active()?.orders === orders && !cancel.signal.aborted);
+      return { artifacts, engine };
+    }
+    const implementation = () => (generic ??= createGeneric());
     const deliveries = new DeliveryManager({
       storageDir: dir,
       handler: (i) => app.handleDelivery(i),
     });
-    return { orders, app, deliveries, products, b, workflowStore, dir, cancel };
+    return { orders, app, deliveries, products, b, workflowStore, dir, cancel, implementation };
   }
   let current = state.active && state.active.expires > now() ? open(state.active) : undefined;
   function active() {
@@ -138,6 +152,22 @@ export function createProductionRuntime({
     if (prior) return prior.acknowledgment;
     const world = current.orders.getWorldForProduct(product);
     if (
+      local &&
+      o.kind === "change" &&
+      current.orders.originalOrder(product)?.client_name.trim() !== "Halden Trail"
+    ) {
+      // M2 anchors all deltas to the accepted root. Refuse stale follow-ons before interviewing.
+      try {
+        if (current.implementation().artifacts.active() !== "1.0.0")
+          return {
+            accepted: false,
+            message: "Local changes require the active root specification",
+          };
+      } catch {
+        return { accepted: false, message: "Local activation unavailable" };
+      }
+    }
+    if (
       o.kind === "change" &&
       world &&
       (world.mcp_url !== o.world.mcp_url ||
@@ -174,6 +204,19 @@ export function createProductionRuntime({
   }
   function deliver(i: DeliverInput) {
     const ctx = active();
+    if (ctx && local && i.product_id === ctx.b.product && !ctx.orders.canServe(i.product_id)) {
+      try {
+        const { artifacts, engine } = ctx.implementation();
+        const version = artifacts.active();
+        if (version)
+          return bounded(ctx.b, 120000, async () => ({
+            request_id: i.request_id,
+            ...(await engine.deliver(version, i)),
+          }));
+      } catch {
+        /* unavailable or invalid local implementation */
+      }
+    }
     if (!ctx || i.product_id !== ctx.b.product || !ctx.orders.canServe(i.product_id))
       return Promise.resolve({
         request_id: i.request_id,
@@ -186,6 +229,11 @@ export function createProductionRuntime({
     const ctx = active();
     if (!ctx || (event.runId && event.runId !== ctx.b.run) || (!event.runId && state.closed.length))
       throw new Error("Unbound webhook");
+    if (local && !ctx.orders.canServe(ctx.b.product)) {
+      if (!local.policy.approvalEvent || event.type !== local.policy.approvalEvent)
+        throw Error("Unsupported local callback");
+      return bounded(ctx.b, 10000, () => ctx.implementation().engine.decide(event.data));
+    }
     return bounded(ctx.b, 10000, () => ctx.app.handleWebhook(event));
   }
   if (current && current.orders.canServe(current.b.product)) {
@@ -198,6 +246,11 @@ export function createProductionRuntime({
     orderManager: {
       submitOrder,
       getOrderStatus: (id: string) => active()?.orders.getOrderStatus(id),
+    },
+    activateLocal(version: string, expected: string | null) {
+      const ctx = active();
+      if (!ctx || !local) throw Error("No local run");
+      ctx.implementation().artifacts.activate(version, expected);
     },
     uniqueWebhookSecret: (secret: string) =>
       state.active?.secretHash === hash(secret) && !state.priorSecrets.includes(hash(secret)),

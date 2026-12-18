@@ -1,0 +1,180 @@
+{
+  "schemaVersion": 1,
+  "moldVersion": "2.0.0",
+  "unsupported": [],
+  "flows": [
+    {
+      "id": "routine",
+      "kind": "machine.fault",
+      "when": true,
+      "unless": false,
+      "steps": [
+        {
+          "id": "dispatch",
+          "rule": "R1",
+          "type": "call",
+          "tool": "plant_assign",
+          "args": {
+            "asset": {
+              "from": "input",
+              "path": [
+                "asset"
+              ]
+            },
+            "fault_id": {
+              "from": "input",
+              "path": [
+                "fault_id"
+              ]
+            }
+          }
+        },
+        {
+          "id": "start",
+          "rule": "I1",
+          "type": "interval",
+          "days": 7,
+          "mode": "start"
+        }
+      ],
+      "summary": "Assigned"
+    },
+    {
+      "id": "hazard",
+      "kind": "machine.fault",
+      "when": {
+        "from": "input",
+        "path": [
+          "hazard"
+        ]
+      },
+      "unless": false,
+      "steps": [
+        {
+          "id": "lock",
+          "rule": "S1",
+          "type": "call",
+          "tool": "plant_lock",
+          "args": {
+            "asset": {
+              "from": "input",
+              "path": [
+                "asset"
+              ]
+            },
+            "fault_id": {
+              "from": "input",
+              "path": [
+                "fault_id"
+              ]
+            }
+          }
+        },
+        {
+          "id": "notify",
+          "rule": "S1",
+          "type": "escalate",
+          "tool": "safety_notify",
+          "args": {
+            "asset": {
+              "from": "input",
+              "path": [
+                "asset"
+              ]
+            },
+            "fault_id": {
+              "from": "input",
+              "path": [
+                "fault_id"
+              ]
+            }
+          }
+        },
+        {
+          "id": "request",
+          "rule": "S1",
+          "type": "approval",
+          "tool": "safety_request",
+          "args": {
+            "asset": {
+              "from": "input",
+              "path": [
+                "asset"
+              ]
+            },
+            "fault_id": {
+              "from": "input",
+              "path": [
+                "fault_id"
+              ]
+            }
+          }
+        },
+        {
+          "id": "clear",
+          "rule": "S1",
+          "type": "call",
+          "tool": "cleared_dispatch",
+          "args": {
+            "asset": {
+              "from": "input",
+              "path": [
+                "asset"
+              ]
+            },
+            "fault_id": {
+              "from": "input",
+              "path": [
+                "fault_id"
+              ]
+            }
+          }
+        },
+        {
+          "id": "restart",
+          "rule": "I1",
+          "type": "interval",
+          "days": 7,
+          "mode": "start"
+        }
+      ],
+      "summary": "Cleared"
+    },
+    {
+      "id": "check",
+      "kind": "schedule.inspect",
+      "when": true,
+      "unless": false,
+      "steps": [
+        {
+          "id": "advance",
+          "rule": "I1",
+          "type": "interval",
+          "days": 7,
+          "mode": "tick"
+        },
+        {
+          "id": "inspect",
+          "rule": "I1",
+          "type": "call",
+          "tool": "inspect_asset",
+          "args": {
+            "asset": {
+              "from": "input",
+              "path": [
+                "asset"
+              ]
+            },
+            "tick": {
+              "from": "input",
+              "path": [
+                "tick"
+              ]
+            }
+          }
+        }
+      ],
+      "summary": "Inspected"
+    }
+  ]
+}

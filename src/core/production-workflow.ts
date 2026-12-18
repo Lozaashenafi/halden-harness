@@ -1,3 +1,5 @@
+import { build } from "../implementation/builder.js";
+import type { LocalProfile } from "../verification/local-verifier.js";
 import { discoverAndCompile, type Options } from "../discovery/engine.js";
 import { sanitizer } from "../discovery/conversation-store.js";
 import { ModelFailure } from "../models/provider.js";
@@ -50,6 +52,7 @@ type ProductionOrderProcessorOptions = {
   products?: LiveProductStore;
   workflowStore?: ProductionWorkflowStore;
   discovery?: Options;
+  local?: LocalProfile;
   signal?: AbortSignal;
 };
 
@@ -262,16 +265,21 @@ export function createProductionOrderProcessor(
         );
       }
       workflow.markStep(order.order_id, "discovery");
-      if (!result.completeness.ready)
-        throw Error("Blocked mold " + result.version + ". Resolve outstanding discovery risks.");
-      if (result.parent)
+      if (!halden) {
+        await build(options.storageDir, order, result, options.local, {
+          ...options.discovery,
+          signal: AbortSignal.any(
+            [options.signal, options.discovery?.signal].filter((s): s is AbortSignal => !!s),
+          ),
+          progress: (note) => updateStatus({ state: "building", stage: "implement", note }),
+        });
+        // Factory has no candidate state. Keep the release gate closed.
         throw Error(
-          "Candidate mold " + result.version + " saved. Implementation pending. No activation.",
+          "Locally verified candidate " + result.version + ". External deployment unavailable.",
         );
-      if (!halden)
-        throw Error(
-          "Mold " + result.version + " ready. Implementation requires the next milestone.",
-        );
+      }
+      if (!result.completeness.ready || result.parent)
+        throw Error("Unsupported Halden mold. No activation.");
       discoveredPolicy = compatiblePolicy(result);
     }
     if (order.kind === "new_product") {
@@ -341,7 +349,7 @@ async function processNewProduct(
     note: discoveredPolicy ? "Using validated approval configuration." : "Legacy Halden interview.",
   });
 
-  await legacyHaldenInterview(order, factory, workflow);
+  if (!discoveredPolicy) await legacyHaldenInterview(order, factory, workflow);
 
   updateStatus({
     state: "building",

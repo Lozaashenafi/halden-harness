@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "run": "plant-run",
+  "product": "desk",
+  "implementation": "2.0.0",
+  "moldVersion": "2.0.0",
+  "moldFingerprint": "b2717c59e80f8b2fbfb843132baa7e13dfab11a5b7b92ada2cb2a50e023a60f2",
+  "executableFingerprint": "881ef1076c6573a803f26defc7fb0d163a66004e38bfee4ba766ae8dcee1bed3",
+  "bundleFingerprint": "27416d52a4482437f58a7ccd9a54c0fceb3325698fedd9a366144fa2325ff5b4",
+  "parent": "1.0.0",
+  "status": "candidate",
+  "verification": "local development",
+  "capabilities": [
+    "plant_assign",
+    "plant_lock",
+    "safety_notify",
+    "safety_request",
+    "cleared_dispatch",
+    "inspect_asset"
+  ],
+  "unsupported": [],
+  "created": "2026-12-18T07:25:34.895Z"
+}

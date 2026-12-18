@@ -1,3 +1,4 @@
+import { conflict } from "./conflicts.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -95,9 +96,18 @@ export const record = identity
   .refine((r) => (r.outcome === "answered" ? answered(r.answer) : !answered(r.answer)));
 export type Evidence = z.infer<typeof record>;
 const log = identity.extend({
-  conflicts: z.array(text).default([]),
+  conflicts: z.array(conflict).default([]),
   records: z.array(record).max(60),
-  calls: z.array(metadata.extend({ model: text, time: z.iso.datetime() })).max(124),
+  calls: z
+    .array(
+      metadata.extend({
+        ceiling: z.string().optional(),
+        stage: z.enum(["discovery", "planning"]).optional(),
+        model: text,
+        time: z.iso.datetime(),
+      }),
+    )
+    .max(124),
 });
 export function scope(order: OrderInput) {
   return {
@@ -149,28 +159,87 @@ export class ConversationStore {
     this.save();
     return row;
   }
-  charge(model: string, limit: number) {
-    if (this.data.calls.length >= Math.min(124, limit)) throw new ModelFailure("budget");
-    const raw = process.env.SIMHOURS_BUDGET_USD;
-    if (raw !== undefined) {
-      // Reserve an operator-supplied contractual ceiling, including for lost responses.
-      const cap = Number(process.env.MODEL_MAX_REQUEST_USD);
-      const budget = Number(raw);
-      if (!Number.isFinite(cap) || cap <= 0 || !Number.isFinite(budget) || budget <= 0)
+  private ledger() {
+    return path.join(this.root, "reservations.json");
+  }
+  charge(
+    model: string,
+    limit: number,
+    stage: "planning" | "discovery" = "discovery",
+    metered = false,
+  ) {
+    if (
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 124 ||
+      (metered && process.env.SIMHOURS_BUDGET_USD === undefined)
+    )
+      throw new ModelFailure("budget");
+    const count = this.data.calls.filter((c) => c.stage === "planning").length;
+    if (this.data.calls.length >= Math.min(limit, 124) || (stage === "planning" && count >= 2))
+      throw new ModelFailure("budget");
+    const file = this.ledger();
+    const old = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : "0";
+    if (old?.blocked || (fs.existsSync(file) && process.env.SIMHOURS_BUDGET_USD === undefined))
+      throw new ModelFailure("budget");
+    if (process.env.SIMHOURS_BUDGET_USD !== undefined) {
+      const current =
+        typeof old === "object"
+          ? z
+              .strictObject({
+                reserved: z.string().regex(/^\d+$/),
+                budget: z.string().regex(/^\d+$/),
+              })
+              .parse(old)
+          : undefined;
+      const used =
+        typeof old === "number"
+          ? micros(String(old))
+          : BigInt(
+              z
+                .string()
+                .regex(/^\d+$/)
+                .parse(current?.reserved ?? old),
+            );
+      const budget = micros(process.env.SIMHOURS_BUDGET_USD);
+      const cap = micros(process.env.MODEL_MAX_REQUEST_USD);
+      if (!cap || used + cap > budget || (current && budget !== BigInt(current.budget)))
         throw new ModelFailure("budget");
-      const file = path.join(this.root, "reservations.json");
-      const used = fs.existsSync(file)
-        ? z
-            .number()
-            .nonnegative()
-            .parse(JSON.parse(fs.readFileSync(file, "utf8")))
-        : 0;
-      if (used + cap > budget) throw new ModelFailure("budget");
-      write(file, used + cap);
+      write(file, { reserved: String(used + cap), budget: String(budget) });
     }
-    const entry = { model, time: new Date().toISOString() };
+    const entry = {
+      model,
+      stage,
+      time: new Date().toISOString(),
+      ceiling:
+        process.env.SIMHOURS_BUDGET_USD === undefined
+          ? undefined
+          : process.env.MODEL_MAX_REQUEST_USD,
+    };
     this.data.calls.push(entry);
     this.save();
     return entry;
   }
+  recordUsage(entry: { ceiling?: string }, value: unknown) {
+    const meta = metadata.parse(value);
+    Object.assign(entry, meta);
+    this.save();
+    if (
+      meta.costUsd !== undefined &&
+      entry.ceiling !== undefined &&
+      meta.costUsd > Number(entry.ceiling)
+    ) {
+      write(this.ledger(), {
+        blocked: true,
+        previous: JSON.parse(fs.readFileSync(this.ledger(), "utf8")),
+        diagnostic: "Provider exceeded maximum request charge",
+      });
+      throw new ModelFailure("budget");
+    }
+  }
+}
+function micros(raw?: string) {
+  if (!raw || !/^\d{1,12}(\.\d{1,6})?$/.test(raw)) throw new ModelFailure("budget");
+  const [whole, part = ""] = raw.split(".");
+  return BigInt(whole!) * 1000000n + BigInt(part.padEnd(6, "0"));
 }

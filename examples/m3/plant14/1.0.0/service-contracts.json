@@ -1,0 +1,331 @@
+{
+  "requirements": {
+    "Lock and escalate hazardous faults": "S1",
+    "Assign routine work": "R1",
+    "Inspect on schedule": "I1"
+  },
+  "constraints": [
+    "Use virtual time"
+  ],
+  "schedules": {
+    "Inspect by interval rule": {
+      "kind": "schedule.inspect",
+      "rule": "I1"
+    }
+  },
+  "approvals": {
+    "Safety officer clearance": "safety_request"
+  },
+  "escalations": {
+    "Notify safety officer": "safety_notify"
+  },
+  "deliveries": {
+    "machine.fault": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "asset",
+        "fault_id",
+        "hazard"
+      ],
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "fault_id": {
+          "type": "string"
+        },
+        "hazard": {
+          "type": "boolean"
+        }
+      }
+    },
+    "schedule.inspect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "asset",
+        "tick"
+      ],
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "tick": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "subject": {
+    "machine.fault": "asset",
+    "schedule.inspect": "asset"
+  },
+  "event": {
+    "machine.fault": "fault_id",
+    "schedule.inspect": "tick"
+  },
+  "approvalEvent": "approval.decided",
+  "tools": {
+    "plant_assign": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "mode": "write",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "asset": "asset",
+        "fault_id": "fault_id"
+      },
+      "rule": "R1"
+    },
+    "plant_lock": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "mode": "write",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "asset": "asset",
+        "fault_id": "fault_id"
+      },
+      "lock": "acquire",
+      "rule": "S1"
+    },
+    "safety_notify": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "mode": "escalate",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "asset": "asset",
+        "fault_id": "fault_id"
+      },
+      "rule": "S1"
+    },
+    "safety_request": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "approval_id"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "approval_id": {
+            "type": "string"
+          }
+        }
+      },
+      "mode": "approval",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "asset": "asset",
+        "fault_id": "fault_id"
+      },
+      "reviewer": "officer",
+      "rule": "S1"
+    },
+    "cleared_dispatch": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "fault_id",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "fault_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "mode": "write",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "asset": "asset",
+        "fault_id": "fault_id"
+      },
+      "protectedBy": "safety_request",
+      "lock": "release",
+      "rule": "S1"
+    },
+    "inspect_asset": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "tick",
+          "idempotency_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "tick": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "mode": "write",
+      "idempotent": true,
+      "success": "ok",
+      "bindings": {
+        "asset": "asset",
+        "tick": "tick"
+      },
+      "rule": "I1"
+    }
+  }
+}
