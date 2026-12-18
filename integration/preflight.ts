@@ -6,6 +6,7 @@ import { anthropicSettings } from "../src/models/anthropic.js";
 import { requestTimeoutMs } from "../src/models/provider.js";
 import { budgetSettings } from "../src/models/budget.js";
 import { geminiSettings } from "../clients/gemini/configuration.js";
+import { openRouterSettings } from "../clients/openrouter/configuration.js";
 import {
   realPublishingSettings,
   validateRealPublishingSettings,
@@ -97,9 +98,36 @@ export function preflight(env: NodeJS.ProcessEnv = process.env) {
       apiKeyPresent: Boolean(gemini.apiKey),
     };
     if (!gemini.enabled) warnings.push("Gemini external client is disabled.");
-  } catch {
-    errors.push("Gemini client configuration is invalid.");
+  } catch (error) {
+    errors.push(
+      error instanceof Error && /^(Gemini API key unavailable|Gemini model unavailable|Invalid Gemini request limit|Gemini request limit unavailable)$/.test(error.message)
+        ? error.message
+        : "Gemini client configuration is invalid.",
+    );
     report.gemini = { enabled: env.GEMINI_CLIENT_ENABLED === "true" };
+  }
+
+  try {
+    const openrouter = openRouterSettings(env);
+    report.openrouter = {
+      enabled: openrouter.enabled,
+      model: openrouter.model || undefined,
+      maxRequests: openrouter.maxRequests || undefined,
+      apiKeyPresent: Boolean(openrouter.apiKey),
+    };
+    if (!openrouter.enabled) warnings.push("OpenRouter external client is disabled.");
+    if (openrouter.enabled && env.GEMINI_CLIENT_ENABLED === "true")
+      errors.push("Enable only one external MCP model client at a time.");
+  } catch (error) {
+    errors.push(
+      error instanceof Error && /^(OpenRouter API key unavailable|OpenRouter model unavailable|Invalid OpenRouter request limit|OpenRouter request limit unavailable)$/.test(error.message)
+        ? error.message
+        : "OpenRouter client configuration is invalid.",
+    );
+    report.openrouter = {
+      enabled: env.OPENROUTER_CLIENT_ENABLED === "true",
+      apiKeyPresent: Boolean(env.OPENROUTER_API_KEY?.trim()),
+    };
   }
 
   try {

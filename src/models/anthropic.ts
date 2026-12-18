@@ -11,6 +11,7 @@ const responseSchema = z.object({
   id: z.string().optional(),
   type: z.literal("message").optional(),
   role: z.literal("assistant").optional(),
+  stop_reason: z.string().optional(),
   content: z.array(
     z.object({
       type: z.string(),
@@ -80,18 +81,23 @@ export class Anthropic implements Provider {
       });
     } catch (error) {
       if (signal.aborted) throw new ModelFailure("cancelled");
-      throw new ModelFailure("transport");
+      throw new ModelFailure(
+        "transport",
+        error instanceof Error ? error.name : "network request failed",
+      );
     }
     if (!res.ok) {
-      if (res.status === 401 || res.status === 403) throw new ModelFailure("configuration");
-      throw new ModelFailure("transport");
+      const diagnostic = "HTTP " + res.status;
+      if (res.status === 401 || res.status === 403)
+        throw new ModelFailure("configuration", diagnostic);
+      throw new ModelFailure("transport", diagnostic);
     }
     let text: string;
     try {
       text = await res.text();
     } catch {
       if (signal.aborted) throw new ModelFailure("cancelled");
-      throw new ModelFailure("transport");
+      throw new ModelFailure("transport", "response body read failed");
     }
     if (Buffer.byteLength(text) > maxResponseBytes) throw new ModelFailure("invalid");
     let raw: unknown;
@@ -108,10 +114,12 @@ export class Anthropic implements Provider {
       .join("");
     // Preserve provider usage even when the generated JSON needs the bounded repair.
     let output: unknown;
+    let outputParse: "json" | "invalid_json" | "truncated" = "json";
     try {
       output = JSON.parse(content);
     } catch {
       output = null;
+      outputParse = body.data.stop_reason === "max_tokens" ? "truncated" : "invalid_json";
     }
     return {
       output,
@@ -119,6 +127,8 @@ export class Anthropic implements Provider {
         requestId: body.data.id,
         inputTokens: body.data.usage?.input_tokens,
         outputTokens: body.data.usage?.output_tokens,
+        ...(body.data.stop_reason ? { stopReason: body.data.stop_reason } : {}),
+        ...(outputParse !== "json" ? { outputParse } : {}),
       },
     };
   }

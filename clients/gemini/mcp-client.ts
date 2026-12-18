@@ -51,6 +51,7 @@ export class HarnessMcpAdapter {
   #send: typeof fetch;
   #id = 0;
   #maxAge: number;
+  #allowed = new Set(permitted);
   constructor(
     options: {
       url: string;
@@ -79,6 +80,15 @@ export class HarnessMcpAdapter {
     this.#secret = options.signingSecret;
     this.#send = options.send ?? fetch;
     this.#maxAge = options.maxSignatureAgeSeconds ?? 300;
+  }
+
+  /** Restrict the external client to a subset of host-approved tools after the
+   * order has been built. The model never controls this transition. */
+  restrictTools(names: readonly string[]) {
+    const next = new Set(names);
+    if ([...next].some((name) => !permitted.has(name)))
+      throw new Error("Operation not permitted");
+    this.#allowed = next;
   }
 
   private async rpc(method: string, params: unknown) {
@@ -133,30 +143,20 @@ export class HarnessMcpAdapter {
         }),
       )
       .parse(result?.tools ?? []);
-    return tools.filter((tool) => permitted.has(tool.name));
+    return tools.filter((tool) => this.#allowed.has(tool.name));
   }
 
   async callTool(name: string, input: unknown): Promise<ToolResult> {
-    if (!permitted.has(name)) return { ok: false, error: "Operation not permitted" };
+    if (!this.#allowed.has(name)) return { ok: false, error: "Operation not permitted" };
     let args: Record<string, unknown>;
     try {
       if (name === "describe") args = describeInputSchema.parse(input ?? {});
       else if (name === "order_status") args = orderStatusInputSchema.parse(input ?? {});
       else if (name === "deliver") args = deliverInputSchema.parse(input ?? {});
       else {
-        const provided = z
-          .object({
-            order_id: z.string().optional(),
-            request_text: z.string().optional(),
-          })
-          .strict()
-          .parse(input ?? {});
+        z.object({}).strict().parse(input ?? {});
         if (!this.fictionalOrder) return { ok: false, error: "Fictional order unavailable" };
-        args = submitOrderInputSchema.parse({
-          ...this.fictionalOrder,
-          ...(provided.order_id ? { order_id: provided.order_id } : {}),
-          ...(provided.request_text ? { request_text: provided.request_text } : {}),
-        });
+        args = submitOrderInputSchema.parse(this.fictionalOrder);
       }
     } catch {
       return { ok: false, error: "Invalid tool arguments" };

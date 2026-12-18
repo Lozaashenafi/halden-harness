@@ -13,9 +13,11 @@ M6 adds a real Anthropic Claude provider, a separate Gemini external MCP test cl
 
 Every discovery, planning and repair request reserves the configured maximum request cost before dispatch in the shared persistent reservation ledger. The 60-question limit and planning call limit remain. The request stops when the configured budget is exhausted. Provider usage is recorded only when the provider supplies it. A missing budget, missing ceiling or missing credential fails closed. The provider returns errors for invalid output, timeouts, cancellation and transport failures; the existing bounded repair path remains. API keys are redacted from prompts, evidence, reports and packages.
 
-### Gemini API setup (external MCP test client)
+### OpenRouter API setup (external MCP test client)
 
-The client lives under `clients/gemini/`. Set `GEMINI_API_KEY`, `GEMINI_MODEL` (configure a model available to your free tier; no model is assumed), `GEMINI_MAX_REQUESTS` and `GEMINI_CLIENT_ENABLED=true` only to opt in. The client uses Gemini function calls against the shared HTTP MCP runtime through a local loopback adapter. The adapter signs each request only after verifying that the tool is one of the four documented contract tools (`describe`, `submit_order`, `order_status`, `deliver`). The client receives no Factory credentials, service credentials, Anthropic key, GitHub key, signing secret, holder expectations, filesystem or shell access. It cannot call host-only examination, packaging, activation or publishing operations. Gemini 429/quota errors stop the run; there is no paid fallback.
+The recommended external test client lives under `clients/openrouter/`. Set `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` to a model slug enabled for your account, `OPENROUTER_MAX_REQUESTS` (1–50; use 8–10 for the full two-phase fixture because the cap is shared across discovery and delivery), then explicitly set `OPENROUTER_CLIENT_ENABLED=true`. There is no default model, no Gemini fallback and no automatic model selection. OpenRouter's compatible chat-completions endpoint is used with function calling; API usage and model pricing depend on the selected route and account. The account's weekly $3 allowance is administered by OpenRouter, while the client request count is bounded locally.
+
+The client uses function calls against the shared HTTP MCP runtime through the existing local loopback adapter. The adapter signs each request only after validating the four documented contract tools (`describe`, `submit_order`, `order_status`, `deliver`). The model gets no Factory or application credentials, Anthropic/GitHub keys, signing secret, hidden expectations, filesystem or shell access, and cannot call host-only examination, packaging, activation or publishing operations. HTTP 429 stops the run; no fallback is attempted. The Gemini client remains available for compatibility, but do not enable both external clients at once.
 
 ### Real GitHub configuration
 
@@ -25,27 +27,46 @@ Use the M5 publisher unchanged. Set `GITHUB_OWNER` (expected `Lozaashenafi`), `G
 
 ```sh
 npm run integration:preflight   # validates configuration; prints no secrets; no external mutation
-npm run integration:models      # paid Claude/Gemini calls only when enabled and within limits
+npm run integration:models      # model calls only when explicitly enabled and within limits
 npm run integration:authorize   # operator signs exact package and destination (separate approval)
 npm run integration:publish     # GitHub mutations only with signed authorization and approval
 ```
 
-`integration:models` does nothing unless `LOCAL_MODEL_ENABLED=true` and/or `GEMINI_CLIENT_ENABLED=true`. It records questions, sanitized evidence, compiled mold, executable plan, validation outcome, development verification, holdout result, provider usage, reserved budget and failure diagnostics under `data/integration/reports/`. The Claude smoke test uses the supported fictional `library` contract with deterministic personas and service fixtures; no scripted executable plan is substituted. A failed real-model result is reported truthfully.
+For OpenRouter, put the issued key in local `.env` as `OPENROUTER_API_KEY`, choose an account-available model in `OPENROUTER_MODEL`, set `OPENROUTER_MAX_REQUESTS=8` for the full two-phase test and opt in with `OPENROUTER_CLIENT_ENABLED=true`. Set `GEMINI_CLIENT_ENABLED=false` and leave `LOCAL_MODEL_ENABLED=false` if testing only the external OpenRouter MCP client. Then run preflight before `npm run integration:models`. The harness does not automatically select a model, estimate provider charges or fall back. The OpenRouter account's weekly cap is the provider-side spend limit; the local request cap limits calls, not dollars.
+
+`integration:models` does nothing unless `LOCAL_MODEL_ENABLED=true`, `GEMINI_CLIENT_ENABLED=true` or `OPENROUTER_CLIENT_ENABLED=true`. Enable at most one external client. OpenRouter runs the fictional external MCP client scenario; Claude independently runs the library discovery and implementation smoke test. Reports contain sanitized evidence, tool interactions, provider usage when supplied and failure diagnostics under `data/integration/reports/`. The Claude smoke test uses deterministic fictional personas and service fixtures and no scripted executable-plan proposal. A failed real-model result is reported truthfully.
 
 `integration:authorize` requires `PUBLISH_ISSUER`, `PUBLISH_PRIVATE_KEY_FILE`, and `PUBLISH_APPROVE_DESTINATION=<owner>/<repository>` matching the approved destination. It re-verifies the packaged candidate and writes a signed authorization file. `integration:publish` additionally requires `PUBLISH_APPROVE_PACKAGE=<exact package fingerprint>` and the same destination approval, re-verifies examination, eligibility, coverage obligations, package inventory and secret scan, verifies the GitHub account identity, then uses the M5 durable journal and idempotent recovery path.
 
-### First authorized end-to-end test (do not run until approved)
+### Unified Claude → OpenRouter → package workflow
 
-1. Keep all flags false. Run `npm run integration:preflight` and confirm `ok: true` after filling local `.env` values.
-2. Set `MODEL_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, `MODEL_ID`, `MODEL_MAX_OUTPUT_TOKENS`, `LOCAL_MODEL_BUDGET_USD=3.00`, `MODEL_MAX_REQUEST_USD`, `LOCAL_MODEL_ENABLED=true`, optionally the Gemini settings, then run `npm run integration:models`. Review the report in `data/integration/reports/`.
-3. Set `GITHUB_PUBLISH_ENABLED=false` while reviewing. Generate an operator Ed25519 key pair outside the repository and set `PUBLISH_ISSUER` and `PUBLISH_PRIVATE_KEY_FILE`. Set `PUBLISH_APPROVE_DESTINATION=Lozaashenafi/harness-integration-test`, then run `npm run integration:authorize`. Review the authorization file and its exact package fingerprint.
-4. Only after explicit approval of the actual destination, set `GITHUB_PUBLISH_ENABLED=true` and `PUBLISH_APPROVE_PACKAGE=<fingerprint from authorize>`, keep `PUBLISH_APPROVE_DESTINATION` unchanged, and run `npm run integration:publish`.
+`npm run integration:end-to-end` runs one fictional Cedar Library order through one fresh run ID, product ID and executable version. OpenRouter first submits the pre-bound order to the loopback HTTP MCP endpoint and polls its status. The shared production workflow uses the configured metered Anthropic provider for both evidence-backed discovery and executable planning; this command never supplies the fixture's `ScriptedProvider`. It then requires development verification, the separate local holdout examination, guarded local activation, and OpenRouter delivery calls against that exact version. The harness independently checks response/version bindings, the actual fictional service calls, duplicate suppression and the persisted inventory state before packaging.
+
+Configure `MODEL_PROVIDER=anthropic`, `LOCAL_MODEL_ENABLED=true`, a positive `LOCAL_MODEL_BUDGET_USD`, and an authoritative `MODEL_MAX_REQUEST_USD`. Keep the cap conservative (the suggested starting limits remain `$3.00` total and `$0.25` reserved per request), keep `OPENROUTER_CLIENT_ENABLED=true` with an explicit model and request limit such as `OPENROUTER_MAX_REQUESTS=8`, and set `GEMINI_CLIENT_ENABLED=false`. No paid-provider fallback occurs. OpenRouter's configured request count is shared across its order and delivery sessions. If OpenRouter spends the cap before the required tool sequence, or Claude fails any mold/plan validation, the workflow records a failure and stops without substituting scripted output.
+
+After delivery verification the command creates and re-verifies a standalone package, runs its secret scanner, and writes the end-to-end-only pointer `data/integration/end-to-end-latest.json`. A new attempt marks that pointer `in_progress`, so a failure cannot resume an unrelated stale package. When operator signing-key settings and the exact `PUBLISH_APPROVE_DESTINATION` are present, it prepares a short-lived signature bound to that exact package. With GitHub publishing disabled it stops at `awaiting_operator_approval`; with publishing enabled it displays the private owner/repository, branch and package fingerprint and waits for the operator to type the exact `PUBLISH <owner>/<repository> <fingerprint>` phrase. A non-interactive invocation never contacts GitHub. The first command does not automatically reuse an old candidate.
+
+```sh
+npm run integration:preflight
+npm run integration:end-to-end
+# If the first run stopped before the interactive pause, review its report and exact package.
+# Set GITHUB_PUBLISH_ENABLED=true only after approval, then resume without model calls:
+npm run integration:end-to-end:resume
+```
+
+The resume command revalidates/signs the exact stored package and requires an interactive confirmation before it calls the real publisher. Repository creation, push and remote-SHA verification can occur only after that confirmation and a valid signed authorization. A GitHub push is repository publication, not deployment or external production verification. Failed stages retain a sanitized report under `data/integration/reports/` and do not proceed to publication.
+
+### First authorized end-to-end test
+
+1. Run `npm run integration:preflight` and confirm `ok: true`. Set the explicit Claude/OpenRouter model and bounded budget settings above, keep Gemini disabled, and configure the exact private GitHub destination plus an operator Ed25519 key file.
+2. Keep `GITHUB_PUBLISH_ENABLED=false` during candidate creation and run `npm run integration:end-to-end`. This runs the complete model/examination/delivery/package workflow in one product run and stops before GitHub. Review the sanitized report and exact package fingerprint.
+3. Only after approving that exact destination and package, set `GITHUB_PUBLISH_ENABLED=true` and run `npm run integration:end-to-end:resume` in an interactive terminal. The command revalidates and signs the package, then requires the exact typed `PUBLISH <owner>/<repository> <fingerprint>` confirmation before calling the publisher. Do not use `integration:publish` for a different latest candidate.
 
 ### Known limitations and boundaries
 
 - Unknown client domains still require independently authored trusted capability contracts, policies and holdout fixtures. The harness does not perform unrestricted software generation and adds no client-specific logic to the interpreter.
-- Automated M6 tests use mocked Anthropic, mocked Gemini and mocked GitHub REST responses with real local MCP, Git and loopback fixtures.
-- No actual Claude API request, actual Gemini API request, real GitHub repository creation or remote commit verification was performed while implementing M6. Those remain operator-authorized manual smoke tests.
+- Automated M6 tests use mocked Anthropic, Gemini and OpenRouter responses and mocked GitHub REST responses with real local MCP, Git and loopback fixtures.
+- Automated tests use mocked Anthropic/OpenRouter APIs and local signed MCP calls. Any actual Claude or OpenRouter requests and real GitHub operations are recorded in the current handover; they are not inferred from a passing local suite.
 - External certification, deployment, issue/registry evidence and official Sim Hours attempts remain separate and unsupported.
 - Credentials stay in `.env` or operator-local key files outside the repository. Never commit them or place them in generated packages or reports.
 

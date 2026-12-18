@@ -5,6 +5,8 @@ import { once } from "node:events";
 import { configuredProvider } from "../src/models/configured.js";
 import { budgetSettings } from "../src/models/budget.js";
 import { geminiSettings } from "../clients/gemini/configuration.js";
+import { openRouterSettings } from "../clients/openrouter/configuration.js";
+import { OpenRouterClient } from "../clients/openrouter/model-client.js";
 import { HarnessMcpAdapter } from "../clients/gemini/mcp-client.js";
 import { GeminiClient } from "../clients/gemini/model-client.js";
 import {
@@ -178,10 +180,7 @@ async function runGemini(env: NodeJS.ProcessEnv) {
       await runtime.examineLocal(version);
       runtime.qualifyLocal(version);
       runtime.activateExaminedLocal(version, null);
-      const second = await new GeminiClient(
-        { apiKey: settings.apiKey, model: settings.model, maxRequests: settings.maxRequests },
-        adapter,
-      ).run(
+      const second = await client.run(
         deliveryInstruction +
           ' Use product_id "' +
           fictional.order_id +
@@ -206,16 +205,76 @@ async function runGemini(env: NodeJS.ProcessEnv) {
   }
 }
 
+async function runOpenRouter(env: NodeJS.ProcessEnv) {
+  const settings = openRouterSettings(env);
+  const { runsDir } = integrationDirs(env);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const storageDir = path.join(runsDir, "openrouter-" + stamp);
+  fs.mkdirSync(storageDir, { recursive: true, mode: 0o700 });
+  const p = await libraryFixture(env);
+  const runtime = openLibraryRuntime(storageDir, { local: p.local, provider: p.provider });
+  const signingSecret = "whsec_" + randomBytes(32).toString("base64");
+  const server = createHttpServer({
+    host: "127.0.0.1", port: 0, mcpPath: "/mcp", signingSecret,
+    maxSignatureAgeSeconds: 300, runtime,
+  });
+  const report: Record<string, unknown> & { sessions: Record<string, unknown> } = {
+    kind: "openrouter-external-mcp-client", startedAt: new Date().toISOString(), sessions: {}, model: settings.model,
+  };
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("MCP server did not bind");
+    const adapter = new HarnessMcpAdapter(
+      { url: "http://127.0.0.1:" + address.port + "/mcp", signingSecret, maxSignatureAgeSeconds: 300 },
+      fictionalLibraryOrder(p.order.world),
+    );
+    const client = new OpenRouterClient(
+      { apiKey: settings.apiKey, model: settings.model, maxRequests: settings.maxRequests }, adapter,
+    );
+    const first = await client.run(discoveryInstruction);
+    report.sessions["discovery"] = first;
+    await runtime.active()?.orders.waitForIdle();
+    const fictional = fictionalLibraryOrder(p.order.world);
+    const status = runtime.orderManager.getOrderStatus(fictional.order_id);
+    report["orderStatus"] = status;
+    if (status && /Locally verified candidate/.test(status.note ?? "")) {
+      const version = "1.0.0";
+      await runtime.examineLocal(version);
+      runtime.qualifyLocal(version);
+      runtime.activateExaminedLocal(version, null);
+      report.sessions["deliveries"] = await client.run(
+        deliveryInstruction + ' Use product_id "' + fictional.order_id + '" with fictional copy.request payloads {"isbn":"Fictional Title","reservation":"openrouter-hold-1","stock":2} and {"isbn":"Fictional Title","reservation":"openrouter-hold-2","stock":1}.',
+      );
+    } else {
+      report["failureDiagnostics"] = "OpenRouter order did not reach a locally verified candidate; delivery phase skipped.";
+    }
+  } catch (error) {
+    report["failureDiagnostics"] = error instanceof Error ? error.message : "Unknown failure";
+  } finally {
+    report["completedAt"] = new Date().toISOString();
+    const reportFile = saveReport("openrouter-" + stamp, report, env);
+    (report as Record<string, unknown>)["reportFile"] = reportFile;
+    server.close();
+    await runtime.shutdown();
+    p.close();
+  }
+  return report;
+}
+
 async function main() {
   const env = process.env;
   const claudeEnabled = env.LOCAL_MODEL_ENABLED === "true";
   const geminiEnabled = env.GEMINI_CLIENT_ENABLED === "true";
-  if (!claudeEnabled && !geminiEnabled) {
+  const openrouterEnabled = env.OPENROUTER_CLIENT_ENABLED === "true";
+  if (geminiEnabled && openrouterEnabled) throw Error("Enable only one external MCP model client at a time");
+  if (!claudeEnabled && !geminiEnabled && !openrouterEnabled) {
     console.log(
       JSON.stringify({
         skipped: true,
         reason:
-          "Local model dispatch is disabled. Set LOCAL_MODEL_ENABLED=true and/or GEMINI_CLIENT_ENABLED=true with explicit budgets and limits.",
+          "Local model dispatch is disabled. Set LOCAL_MODEL_ENABLED=true, GEMINI_CLIENT_ENABLED=true, or OPENROUTER_CLIENT_ENABLED=true with explicit limits.",
         externalOperations: 0,
       }),
     );
@@ -226,6 +285,7 @@ async function main() {
     startedAt: new Date().toISOString(),
     claude: { enabled: claudeEnabled },
     gemini: { enabled: geminiEnabled },
+    openrouter: { enabled: openrouterEnabled },
   };
   if (claudeEnabled) {
     if (env.MODEL_PROVIDER?.trim() !== "anthropic")
@@ -243,6 +303,16 @@ async function main() {
       completed: Object.values(
         report.sessions as Record<string, { completed?: boolean }>,
       ).every((session) => session.completed),
+      diagnostics: report.failureDiagnostics,
+    };
+  }
+  if (openrouterEnabled) {
+    const report = await runOpenRouter(env);
+    const sessions = report.sessions as Record<string, { completed?: boolean }>;
+    output.openrouter = {
+      enabled: true,
+      reportFile: report.reportFile,
+      completed: Object.values(sessions).length > 0 && Object.values(sessions).every((session) => session.completed),
       diagnostics: report.failureDiagnostics,
     };
   }

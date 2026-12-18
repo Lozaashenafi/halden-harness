@@ -33,6 +33,9 @@ const functionCallSchema = z.object({ name: z.string(), args: z.unknown().option
 const partSchema = z.object({
   text: z.string().optional(),
   functionCall: functionCallSchema.optional(),
+  // Gemini requires this opaque value to be echoed with the model turn that
+  // contains a function call. Preserve it when replaying the turn.
+  thoughtSignature: z.string().optional(),
 });
 const responseSchema = z.object({
   candidates: z
@@ -47,6 +50,10 @@ function sanitizeSchema(value: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     if (["$schema", "additionalProperties", "default"].includes(key)) continue;
+    if (key === "type" && typeof item === "string") {
+      out[key] = item.toUpperCase();
+      continue;
+    }
     out[key] = sanitizeSchema(item);
   }
   return out;
@@ -56,13 +63,35 @@ function declaration(tool: McpTool) {
   if (tool.name === "submit_order")
     return {
       name: tool.name,
-      description: "Submit a fictional Factory-style new_product order. The trusted local adapter supplies the fictional world binding.",
+      description: "Submit the one pre-bound fictional Factory-style new_product order. No arguments are accepted; the trusted adapter supplies all order fields.",
       parameters: {
-        type: "object",
+        type: "OBJECT",
+        properties: {},
+      },
+    };
+  if (tool.name === "deliver")
+    return {
+      name: tool.name,
+      description:
+        "Send a fictional Cedar Library copy.request delivery. Use only the documented library fields.",
+      parameters: {
+        type: "OBJECT",
         properties: {
-          order_id: { type: "string" },
-          request_text: { type: "string" },
+          product_id: { type: "STRING" },
+          request_id: { type: "STRING" },
+          kind: { type: "STRING", enum: ["copy.request"] },
+          virtual_now: { type: "STRING" },
+          payload: {
+            type: "OBJECT",
+            properties: {
+              isbn: { type: "STRING" },
+              reservation: { type: "STRING" },
+              stock: { type: "INTEGER" },
+            },
+            required: ["isbn", "reservation", "stock"],
+          },
         },
+        required: ["product_id", "request_id", "kind", "virtual_now", "payload"],
       },
     };
   return {
@@ -73,6 +102,7 @@ function declaration(tool: McpTool) {
 }
 
 export class GeminiClient {
+  #requestsUsed = 0;
   constructor(
     private settings: { apiKey: string; model: string; maxRequests: number },
     private adapter: HarnessMcpAdapter,
@@ -127,7 +157,8 @@ export class GeminiClient {
     const functionDeclarations = tools.map(declaration);
     const url =
       endpoint + encodeURIComponent(this.settings.model) + ":generateContent";
-    while (report.requests < this.settings.maxRequests) {
+    while (this.#requestsUsed < this.settings.maxRequests) {
+      this.#requestsUsed++;
       report.requests++;
       let response: Response;
       try {
@@ -152,10 +183,27 @@ export class GeminiClient {
       }
       if (!response.ok) {
         if (response.status === 429) report.quotaExceeded = true;
+        let diagnostic = "";
+        try {
+          const body = await response.json();
+          const message = (body as { error?: { message?: unknown; status?: unknown } })?.error;
+          const raw = typeof message?.message === "string" ? message.message : "";
+          const status = typeof message?.status === "string" ? message.status : "";
+          diagnostic = [status, raw]
+            .filter(Boolean)
+            .join(": ")
+            .replaceAll(this.settings.apiKey, "[redacted]")
+            .replace(/\b(?:AIza[0-9A-Za-z_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|github_pat_[A-Za-z0-9_]{16,}|gh[pousr]_[A-Za-z0-9]{16,})\b/g, "[redacted]")
+            .slice(0, 300);
+        } catch {
+          /* retain only the HTTP status */
+        }
         report.errors.push(
           response.status === 429
-            ? "Gemini quota or rate limit reached; no paid fallback attempted"
-            : "Gemini API request failed",
+            ? "Gemini quota or rate limit reached; no paid fallback attempted (HTTP 429)" +
+                (diagnostic ? ": " + diagnostic : "")
+            : "Gemini API request failed (HTTP " + response.status + ")" +
+                (diagnostic ? ": " + diagnostic : ""),
         );
         break;
       }

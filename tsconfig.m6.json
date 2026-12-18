@@ -4,8 +4,10 @@
   "include": [
     "src/**/*.ts",
     "clients/gemini/*.ts",
+    "clients/openrouter/*.ts",
     "integration/*.ts",
     "tests/m6.test.ts",
+    "tests/m6-e2e.test.ts",
     "simulator/products.ts",
     "simulator/holdouts.ts",
     "simulator/examine-products.ts"

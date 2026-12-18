@@ -1,5 +1,73 @@
 # Milestone 6 — Anthropic provider, Gemini MCP client and controlled real publishing
 
+## Unified Claude/OpenRouter end-to-end integration update
+
+This update starts from commit `7f74b8e` on `main`. The M6 worktree was already modified and contained uncommitted provider/client, fixture, documentation and test changes; those changes were preserved. The earlier M6 record reported 190 passing main tests, build and M6 typecheck success, and 9/9 simulation scenarios (83/83 checks). Current validation results for this update are recorded below after execution.
+
+- Added `integration/end-to-end.ts` and `integration:end-to-end` commands. One OpenRouter-prebound order, one shared run ID, one product ID and the mold's exact executable version are carried through actual Claude-backed discovery and planning, local build verification, separate holdout examination, local activation, OpenRouter deliveries, observable fake-service/state assertions, packaging, package verification and secret scanning.
+- The combined path injects only `configuredProvider()` (which requires explicit Anthropic mode and the persistent bounded ledger); it does not pass the fixture `ScriptedProvider` to discovery or planning. The run fails closed if the client order is not accepted/polled, any candidate gate fails, OpenRouter omits/mangles deliveries, calls/service effects differ, or state is not persisted. No delivery tool is available to OpenRouter before activation, and `submit_order` is removed after the order is accepted.
+- Added `integration:end-to-end:resume` for publication-only recovery. It does not rerun paid models. The command revalidates the exact stored package and prepares signed authorization. Real GitHub publication requires `GITHUB_PUBLISH_ENABLED=true`, a valid short-lived signature, exact destination/package binding, a TTY, and typing `PUBLISH <owner>/<repository> <fingerprint>`. Without interactive confirmation, no GitHub call is made. The existing M5 publisher remains the only Git publisher.
+- Diagnosed the reported Claude mold failure: the synthetic librarian previously returned one long, repeated response for unrelated questions, while the Anthropic adapter hid whether invalid JSON ended at `max_tokens`. Fixture responses are now concise and question-specific, discovery instructs compact schema-conforming output, and the adapter records safe `stopReason`/parse diagnostics. No evidence threshold, Zod schema, contradiction logic, validator or repair bound was relaxed.
+- Added three focused regressions for truncation metadata, model-selected MCP tool access before/after candidate activation, and concise distinct library answers. No actual API or GitHub operation is assumed by these tests.
+
+### Actual operations for this update
+
+`npm run integration:preflight` passed (exit 0) and reported Anthropic, OpenRouter and private GitHub settings present without displaying secret values. The real combined command was run twice using only fictional Cedar Library data and loopback MCP:
+
+| Attempt | OpenRouter | Claude | Outcome |
+| --- | --- | --- | --- |
+| 1 | 5 requests; order accepted; one `describe` and two status polls; provider-reported cost `$0.000525579` | 6 requests; 2 responses ended at the configured 4096-token limit; 4,096 output tokens on each truncated response | Blocked by schema validation. No mold, planning, verification, examination, delivery, package or GitHub operation. Reserved ceiling: `$1.50`. |
+| 2 | 3 requests; order accepted and polled; provider-reported cost `$0.000225145` | 5 requests; valid non-truncated responses, but mold compilation rejected the proposal after one bounded repair | Blocked at discovery. No executable plan or downstream stage. Reserved ceiling: `$1.25`. |
+
+Across both attempts Claude made 11 real API requests and returned provider-supplied token usage, but did not report cost. The maximum reservations were `$2.75` across two separate `$3.00` run ledgers; this is a reserved ceiling, not actual billed usage. OpenRouter made 8 API requests total and reported aggregate cost `$0.000750724`. There was no silent provider fallback. MCP order submission and status operations succeeded, but the OpenRouter client never received the `deliver` tool because no candidate was activated.
+
+No GitHub API request was made: no candidate reached packaging/authorization, no interactive package approval was given, and no repository was created, committed, pushed or remotely verified. No actual Claude implementation plan, package, release eligibility, repository URL or remote SHA exists from these attempts. The second mold compilation failure is still a real integration blocker; its saved report says `response or mold validation failed`. The current code now records safe compiler-specific diagnostics for subsequent runs and the fixture matcher addresses the exact missed duplicate/failure wording, but this fix has not had another paid model run.
+
+### Final validation for this update
+
+| Command | Result | Exit |
+| --- | --- | ---: |
+| `npm run build` | Passed | 0 |
+| `npm run build -- --noEmit` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m3.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m4.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m5.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m6.json` | Passed | 0 |
+| `npm test` | 193/193 | 0 |
+| `npm run relay:test` | 18/18 | 0 |
+| `npm run test:simulation` | 9/9 scenarios, 83/83 checks | 0 |
+| `node --import tsx --test tests/discovery.test.ts` | 23/23 | 0 |
+| `node --import tsx --test tests/implementation.test.ts` | 32/32 | 0 |
+| `node --import tsx --test tests/examination.test.ts` | 14/14 | 0 |
+| `node --import tsx --test tests/packaging.test.ts` | 5/5 | 0 |
+| `node --import tsx --test tests/publishing.test.ts` | 9/9 | 0 |
+| `node --import tsx --test tests/m6-e2e.test.ts` | 3/3 | 0 |
+| `git diff --check` | Clean | 0 |
+
+No existing assertions were changed. The three new tests cover Claude truncation metadata, host-controlled MCP tools across the activation boundary, and the precise library follow-up that previously missed the fictional response matcher.
+
+### Files changed for this update
+
+| File | Change |
+| --- | --- |
+| `integration/end-to-end.ts` | Single Claude/OpenRouter flow, shared identity, local gates, observable delivery checks, package verification, signed-publication pause and publication-only resume. |
+| `integration/common.ts` | Optional isolated latest-candidate pointer and OpenRouter secret redaction. |
+| `clients/gemini/mcp-client.ts` | Host-controlled tool restriction before build and after activation. |
+| `src/models/anthropic.ts`, `src/models/provider.ts` | Safe stop/truncation metadata while preserving valid-response metadata compatibility. |
+| `src/discovery/engine.ts` | Compact-output constraints and bounded validation diagnostics without relaxing validation. |
+| `simulator/products.ts` | Concise question-specific fictional librarian answers; exact missed duplicate/failure phrasing is recognized. |
+| `tests/m6-e2e.test.ts`, `tsconfig.m6.json` | Three new regressions and M6 type coverage. |
+| `package.json`, `README.md`, `CLAIMS.md` | Combined workflow/resume commands, operator pause and actual result reporting. |
+
+The remainder of the M6 worktree (OpenRouter/Gemini client, provider, fixture and publishing changes) was already present and remains uncommitted. No existing assertion was deleted or weakened.
+
+## OpenRouter external-client update
+
+- Added `clients/openrouter/` as an alternative external MCP test client using OpenRouter's compatible chat-completions function-call format. It calls the existing signed local HTTP MCP adapter; the Gemini client remains for compatibility. Enabling both is rejected. No OpenRouter credentials are passed into prompts or reports, and 429/quota errors stop without fallback.
+- Added `OPENROUTER_CLIENT_ENABLED`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` and `OPENROUTER_MAX_REQUESTS`. Model selection is explicit and request count is bounded. OpenRouter's account weekly spend cap is external; the harness does not estimate dollars for this client.
+- Added six mocked tests for fail-closed configuration, safe preflight diagnostics, product-ID-correct local verification, actual local MCP tool discovery/invocation, no-fallback quota handling and API-key redaction. M6 test suite is now 30/30 after local verification. No OpenRouter request, Anthropic request or real GitHub mutation was performed for this change.
+- Follow-up report diagnosis: the operator’s OpenRouter run made three calls (`describe`, `submit_order`, `order_status`) and hit its configured three-request cap. The candidate was locally rejected because verifier fixtures used `product_id=desk` instead of the candidate product ID. The fixture now binds every synthetic verifier delivery to `m.productId`; this path passes with a custom product identity. The configured Claude run separately failed mold schema validation. Revalidation after this fix: full `npm test` 190/190, build and no-emit build passed, M6 typecheck passed, simulation 9/9 scenarios and 83/83 checks passed, `git diff --check` clean. No additional external requests were made by the fix.
+
 Started on clean `main` at `b221a79` in `halden-harness`, with origin `https://github.com/Lozaashenafi/halden-harness.git`. M5 baseline was reproduced before changes: build, M3/M4/M5 type checks, 160 main tests, 23 discovery, 32 implementation, 14 examination, 5 packaging, 9 publishing, 18 relay and 9 simulation scenarios with 83 checks all passed. The M5 source was preserved; publication checks, signed authorization, package fingerprints, secret scanning, journal, idempotency and recovery remain.
 
 ## What was added
@@ -7,6 +75,7 @@ Started on clean `main` at `b221a79` in `halden-harness`, with origin `https://g
 - `src/models/anthropic.ts`: Anthropic Messages API provider (`POST /v1/messages`, `x-api-key`, `anthropic-version: 2023-06-01`) with configurable model, bounded output tokens, structured JSON parsing, Zod-compatible output, timeout/cancellation via the existing `invoke` path, explicit API errors, provider usage recording and bounded input/response sizes.
 - `src/models/budget.ts` and `src/discovery/conversation-store.ts`: the persistent reservation ledger now supports an explicitly enabled local budget (`LOCAL_MODEL_ENABLED=true`, `LOCAL_MODEL_BUDGET_USD`, `MODEL_MAX_REQUEST_USD`) shared by discovery, planning and repair. Missing credentials, budgets or ceilings fail closed. Sandbox `SIMHOURS_*` settings cannot select personal Anthropic credentials. Local and sandbox ledger modes cannot mix.
 - `clients/gemini/`: separate external test client using Gemini function calling against the actual shared HTTP MCP runtime through a signed loopback adapter. Only the four documented contract tools are permitted. Signing secrets and fictional world credentials stay in the adapter and never enter prompts. Quota errors stop without paid fallback.
+- `clients/openrouter/`: opt-in external MCP test client using OpenRouter's OpenAI-compatible chat completions and function calling through the same signed loopback adapter. Requires an explicit account-enabled model and bounded request count; quota errors stop without Gemini or paid-provider fallback. The API key is redacted from integration reports.
 - `src/publishing/real-github.ts` and small publisher/GitHub-client extensions: real GitHub transport disabled by default, owner/repository allowlist, authenticated account identity verification, scoped token or approved GitHub CLI credential support, and case-insensitive owner validation for `Lozaashenafi`. Credentials are never printed or stored in URLs/packages/logs.
 - `integration/{preflight,models,authorize,publish}.ts` and `tsconfig.m6.json`: separate safe commands and M6 type coverage.
 - `tests/m6.test.ts`: 18 automated tests using mocked Anthropic, Gemini and GitHub responses and real local MCP, Git and loopback fixtures.

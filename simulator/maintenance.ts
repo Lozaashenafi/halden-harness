@@ -130,7 +130,7 @@ export async function plant(
     interview?: {
       people: { id: string; role: string }[];
       brief: string;
-      reply: (persona: string) => string;
+      reply: (persona: string, question: string) => string;
     };
     call: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   },
@@ -183,7 +183,7 @@ export async function plant(
           ? {
               persona_id: arg.persona_id,
               reply: adapter?.interview
-                ? adapter.interview.reply(arg.persona_id)
+                ? adapter.interview.reply(arg.persona_id, arg.question)
                 : adapter?.library
                   ? "Hold one copy when stock is positive. Otherwise join the queue."
                   : adapter && arg.question.includes("routine dispatch")

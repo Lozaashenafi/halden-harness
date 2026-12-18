@@ -15,6 +15,9 @@ export const metadata = z.object({
   inputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   costUsd: z.number().nonnegative().optional(),
+  // Safe provider diagnostics only; never store raw model output.
+  stopReason: z.string().max(64).optional(),
+  outputParse: z.enum(["json", "invalid_json", "truncated"]).optional(),
 });
 export interface Provider {
   readonly metered?: boolean;
@@ -22,10 +25,14 @@ export interface Provider {
   generate(request: Request): Promise<{ output: unknown; meta?: z.infer<typeof metadata> }>;
 }
 export class ModelFailure extends Error {
+  readonly diagnostic?: string;
   constructor(
     readonly code: "timeout" | "cancelled" | "invalid" | "transport" | "configuration" | "budget",
+    diagnostic?: string,
   ) {
-    super("Model " + code);
+    const safeDiagnostic = diagnostic?.slice(0, 160);
+    super("Model " + code + (safeDiagnostic ? ": " + safeDiagnostic : ""));
+    this.diagnostic = safeDiagnostic;
   }
 }
 export async function invoke(provider: Provider, request: Request) {

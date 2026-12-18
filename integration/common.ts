@@ -18,7 +18,7 @@ export function integrationDirs(env: NodeJS.ProcessEnv = process.env) {
     dataDir,
     runsDir: path.join(dataDir, "runs"),
     reportsDir: path.join(dataDir, "reports"),
-    latestFile: path.join(dataDir, "latest.json"),
+    latestFile: path.resolve(env.INTEGRATION_LATEST_FILE || path.join(dataDir, "latest.json")),
   };
 }
 
@@ -35,6 +35,7 @@ export function sanitize(value: unknown, env: NodeJS.ProcessEnv = process.env): 
   const secrets = [
     env.ANTHROPIC_API_KEY,
     env.GEMINI_API_KEY,
+    env.OPENROUTER_API_KEY,
     env.GITHUB_TOKEN,
     env.GH_TOKEN,
     env.REGISTRATION_SECRET,
@@ -49,7 +50,7 @@ export function sanitize(value: unknown, env: NodeJS.ProcessEnv = process.env): 
       let out = v;
       for (const secret of secrets) out = out.replaceAll(secret, "[redacted]");
       return out.replace(
-        /\b(?:sk-ant-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{12,})\b/g,
+        /\b(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-or-v1-[a-f0-9]{32,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|whsec_[A-Za-z0-9+/=_-]{12,})\b/g,
         "[redacted]",
       );
     }

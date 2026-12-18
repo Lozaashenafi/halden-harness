@@ -14,13 +14,16 @@ import { discoverAndCompile } from "../src/discovery/engine.js";
 import { WorldClient } from "../src/core/world-client.js";
 import { createHttpServer } from "../src/server.js";
 import { holdouts } from "../simulator/holdouts.js";
-import { fixture } from "../simulator/products.js";
+import { cases as fixtureCases, fixture } from "../simulator/products.js";
 import { plant, script } from "../simulator/maintenance.js";
 import { scenario } from "../simulator/examine-products.js";
 import { mockPublication } from "../simulator/mock-publication.js";
 import { HarnessMcpAdapter } from "../clients/gemini/mcp-client.js";
 import { GeminiClient } from "../clients/gemini/model-client.js";
 import { geminiSettings } from "../clients/gemini/configuration.js";
+import { openRouterSettings } from "../clients/openrouter/configuration.js";
+import { OpenRouterClient } from "../clients/openrouter/model-client.js";
+import { preflight } from "../integration/preflight.js";
 import { GitHubClient } from "../src/publishing/github-client.js";
 import {
   realPublishingConfig,
@@ -29,6 +32,8 @@ import {
 } from "../src/publishing/real-github.js";
 import { sanitizer } from "../src/discovery/conversation-store.js";
 import { claims } from "../src/publishing/authorization.js";
+import { sanitize as sanitizeIntegration } from "../integration/common.js";
+import type { Provider, Request } from "../src/models/provider.js";
 
 const request = () => ({
   system: "Return JSON.",
@@ -126,12 +131,12 @@ test("M6-02 invalid Claude responses are rejected safely and repairs stay bounde
   const error = new Anthropic("key", "model", 256, async () =>
     Response.json({ error: "server" }, { status: 500 }),
   );
-  await assert.rejects(error.generate(request()), /transport/);
+  await assert.rejects(error.generate(request()), /transport.*HTTP 500/);
 
   const denied = new Anthropic("key", "model", 256, async () =>
     Response.json({ error: "auth" }, { status: 401 }),
   );
-  await assert.rejects(denied.generate(request()), /configuration/);
+  await assert.rejects(denied.generate(request()), /configuration.*HTTP 401/);
 });
 
 test("M6-03 provider timeout and cancellation stop dispatch", async () => {
@@ -418,7 +423,7 @@ test("M6-09 Gemini client discovers and invokes permitted MCP tools", async (t) 
     assert.equal(headers.get("x-goog-api-key"), geminiKey);
     assert.match(String(input), /configured-gemini-model:generateContent/);
     const parts = [
-      { functionCall: { name: "describe", args: {} } },
+      { functionCall: { name: "describe", args: {} }, thoughtSignature: "opaque-gemini-signature" },
       { functionCall: { name: "order_status", args: { order_id: "desk" } } },
       { functionCall: { name: "deliver", args: delivery } },
       { functionCall: { name: "deliver", args: delivery } },
@@ -442,6 +447,8 @@ test("M6-09 Gemini client discovers and invokes permitted MCP tools", async (t) 
   ]);
   assert.equal(report.steps.length, 4);
   assert.ok(report.steps.every((step) => step.result.ok));
+  const echoedTurn = JSON.parse(bodies[1]!).contents[1].parts[0];
+  assert.equal(echoedTurn.thoughtSignature, "opaque-gemini-signature");
   const delivered = report.steps[2]!.result;
   const duplicate = report.steps[3]!.result;
   assert.ok(delivered.ok && duplicate.ok);
@@ -449,6 +456,16 @@ test("M6-09 Gemini client discovers and invokes permitted MCP tools", async (t) 
   assert.equal((delivered.result as { summary: string }).summary, "Held");
   assert.equal(report.usage.length, 5);
   assert.match(report.finalText ?? "", /report complete/);
+  const declarations = JSON.parse(bodies[0]!).tools[0].functionDeclarations as {
+    name: string;
+    parameters: Record<string, unknown>;
+  }[];
+  const deliverDeclaration = declarations.find((entry) => entry.name === "deliver");
+  assert.ok(deliverDeclaration);
+  assert.equal(deliverDeclaration.parameters["type"], "OBJECT");
+  assert.doesNotMatch(JSON.stringify(deliverDeclaration.parameters), /\$ref|definitions|additionalProperties/);
+  const submitDeclaration = declarations.find((entry) => entry.name === "submit_order");
+  assert.deepEqual(submitDeclaration?.parameters["properties"], {});
   for (const body of bodies) {
     assert.doesNotMatch(body, new RegExp(secret));
     assert.doesNotMatch(body, /fixture-factory|fixture-app|sk-ant/);
@@ -508,6 +525,36 @@ test("M6-10 Gemini cannot invoke privileged host operations or invalid arguments
   });
 });
 
+test("Gemini submit_order is bound to the trusted fictional order", async (t) => {
+  const p = await fixture("library");
+  t.after(() => p.close());
+  const adapter = new HarnessMcpAdapter(
+    {
+      url: "http://127.0.0.1:1/mcp",
+      signingSecret: "whsec_" + Buffer.from("m6-fixed-order-seed").toString("base64"),
+    },
+    p.order,
+  );
+  const calls: { method: string; args: unknown }[] = [];
+  (adapter as unknown as { rpc: (method: string, params: { name: string; arguments: unknown }) => Promise<unknown> }).rpc =
+    async (method, params) => {
+      calls.push({ method, args: params.arguments });
+      return { structuredContent: { accepted: true } };
+    };
+  assert.deepEqual(await adapter.callTool("submit_order", { order_id: "different-order" }), {
+    ok: false,
+    error: "Invalid tool arguments",
+  });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await adapter.callTool("submit_order", {}), {
+    ok: true,
+    result: { accepted: true },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.method, "tools/call");
+  assert.deepEqual(calls[0]!.args, p.order);
+});
+
 test("M6-11 Gemini quota errors stop without paid fallback", async () => {
   const adapter = new HarnessMcpAdapter({
     url: "http://127.0.0.1:1/mcp",
@@ -531,10 +578,126 @@ test("M6-11 Gemini quota errors stop without paid fallback", async () => {
   assert.equal(report.quotaExceeded, true);
   assert.equal(report.completed, false);
   assert.match(report.errors.join(" "), /quota|rate limit/i);
+  assert.match(report.errors.join(" "), /HTTP 429/);
   assert.throws(
     () => geminiSettings({ GEMINI_CLIENT_ENABLED: "true", GEMINI_MODEL: "m" }),
     /key/i,
   );
+});
+
+test("M6-11b Gemini reports sanitized HTTP diagnostics for rejected requests", async () => {
+  const adapter = new HarnessMcpAdapter({
+    url: "http://127.0.0.1:1/mcp",
+    signingSecret: "whsec_" + Buffer.from("m6-error-check-seed").toString("base64"),
+  });
+  adapter.initialize = async () => ({});
+  adapter.listTools = async () => [
+    { name: "describe", description: "describe", inputSchema: { type: "object", properties: {} } },
+  ];
+  const key = "AIza" + "c".repeat(35);
+  const client = new GeminiClient(
+    { apiKey: key, model: "gemini-model", maxRequests: 3 },
+    adapter,
+    async () => Response.json(
+      { error: { code: 400, status: "INVALID_ARGUMENT", message: "Bad request " + key } },
+      { status: 400 },
+    ),
+  );
+  const report = await client.run("Run the fictional test.");
+  assert.equal(report.completed, false);
+  assert.match(report.errors.join(" "), /HTTP 400.*INVALID_ARGUMENT/);
+  assert.doesNotMatch(report.errors.join(" "), new RegExp(key));
+});
+
+test("Gemini request cap is shared across sequential phases on one client", async () => {
+  const adapter = new HarnessMcpAdapter({
+    url: "http://127.0.0.1:1/mcp",
+    signingSecret: "whsec_" + Buffer.from("m6-shared-limit-seed").toString("base64"),
+  });
+  adapter.initialize = async () => ({});
+  adapter.listTools = async () => [
+    { name: "describe", description: "describe", inputSchema: { type: "object", properties: {} } },
+  ];
+  let calls = 0;
+  const client = new GeminiClient(
+    { apiKey: "gemini-key", model: "gemini-model", maxRequests: 2 },
+    adapter,
+    async () => {
+      calls++;
+      return Response.json({ candidates: [{ content: { parts: [{ text: "done" }] } }] });
+    },
+  );
+  assert.equal((await client.run("phase one")).completed, true);
+  assert.equal((await client.run("phase two")).completed, true);
+  const third = await client.run("phase three");
+  assert.equal(calls, 2);
+  assert.equal(third.requests, 0);
+  assert.match(third.errors.join(" "), /request limit/i);
+});
+
+test("scripted execution ignores disabled local metered-budget settings", async (t) => {
+  const p = await fixture("library");
+  t.after(() => p.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "m6-scripted-budget-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await withEnv(
+    {
+      LOCAL_MODEL_ENABLED: "false",
+      LOCAL_MODEL_BUDGET_USD: "3.00",
+      MODEL_MAX_REQUEST_USD: "0.25",
+      SIMHOURS_BUDGET_USD: undefined,
+    },
+    () => {
+      const store = new ConversationStore(dir, p.order);
+      store.charge("scripted-fixture", 10, "discovery", false);
+      assert.equal(store.data.calls.length, 1);
+      assert.equal(fs.existsSync(path.join(store.root, "reservations.json")), false);
+    },
+  );
+});
+
+test("library fixture answers discovery follow-ups with its fictional service contract", async (t) => {
+  const p = await fixture("library");
+  t.after(() => p.close());
+  const world = new WorldClient(p.order.world.mcp_url, p.order.world.factory_token);
+  const person = p.people.find((entry) => entry.role === "Librarian");
+  assert.ok(person);
+  const answer = await world.askPerson<{ reply: string }>(
+    person.id,
+    "Who may request holds, where does stock come from, and how are duplicates and failures handled?",
+  );
+  assert.match(answer.reply, /already authorized at ingress/);
+  assert.match(answer.reply, /book_hold/);
+  assert.match(answer.reply, /queue_join/);
+  assert.match(answer.reply, /repeated reservation ID/);
+  assert.match(answer.reply, /uncertain/);
+});
+
+test("discovery repair includes safe schema paths for one bounded correction", async (t) => {
+  const p = await fixture("library");
+  t.after(() => p.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "m6-discovery-repair-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const world = new WorldClient(p.order.world.mcp_url, p.order.world.factory_token);
+  let injectInvalid = true;
+  let repairPrompt = "";
+  const provider: Provider = {
+    model: "repair-fixture",
+    metered: false,
+    async generate(request: Request) {
+      const input = request.input as { repair?: string };
+      if (injectInvalid) {
+        injectInvalid = false;
+        return { output: { kind: "finish" } };
+      }
+      if (input.repair) repairPrompt = input.repair;
+      return p.provider.generate(request);
+    },
+  };
+  const mold = await discoverAndCompile(p.order, dir, world, { provider, callLimit: 8 });
+  assert.equal(mold.disposition, "accepted");
+  assert.match(repairPrompt, /spec \(invalid_type\)/);
+  assert.match(repairPrompt, /rules \(invalid_type\)/);
 });
 
 test("M6-12 model credentials never enter prompts or exported packages", async (t) => {
@@ -723,4 +886,107 @@ test("M6-18 real GitHub configuration requires explicit owner, repository and cr
       }),
     /owner|Invalid/i,
   );
+});
+
+test("OpenRouter settings fail closed unless enabled with key, explicit model and request cap", () => {
+  assert.equal(openRouterSettings({}).enabled, false);
+  assert.throws(() => openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_MODEL: "provider/model", OPENROUTER_MAX_REQUESTS: "2" }), /key/);
+  assert.throws(() => openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MAX_REQUESTS: "2" }), /model/);
+  assert.throws(() => openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MODEL: "provider/model" }), /limit/);
+  assert.deepEqual(openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MODEL: "provider/model", OPENROUTER_MAX_REQUESTS: "2" }), {
+    enabled: true, apiKey: "key", model: "provider/model", maxRequests: 2,
+  });
+});
+
+test("local verifier binds fictional deliveries to the candidate product identity", async (t) => {
+  const p = await fixture("library");
+  t.after(p.close);
+  p.order.order_id = "openrouter-custom-product";
+  const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), "m6-openrouter-product-binding-"));
+  const runtime = createProductionRuntime({
+    storageDir,
+    local: p.local,
+    discovery: { provider: p.provider },
+    examination: holdouts("library"),
+  });
+  t.after(async () => {
+    await runtime.shutdown();
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  });
+  assert.ok(runtime.orderManager.submitOrder(p.order).accepted);
+  await runtime.active()!.orders.waitForIdle();
+  assert.match(runtime.orderManager.getOrderStatus(p.order.order_id)?.note ?? "", /Locally verified candidate/);
+  const mold = runtime.active()!.implementation().artifacts.load("1.0.0").m;
+  assert.notEqual(mold.productId, "desk");
+  assert.ok(fixtureCases(mold).every((c) => c.input.product_id === mold.productId));
+});
+
+test("preflight reports missing OpenRouter configuration without revealing key material", () => {
+  const result = preflight({
+    OPENROUTER_CLIENT_ENABLED: "true",
+    OPENROUTER_API_KEY: "",
+    GEMINI_CLIENT_ENABLED: "false",
+    GITHUB_PUBLISH_ENABLED: "false",
+  });
+  assert.ok(result.errors.includes("OpenRouter API key unavailable"));
+  assert.doesNotMatch(JSON.stringify(result), /fixture|sk-or/);
+});
+
+test("OpenRouter external client invokes only discovered MCP tools through the signed local adapter", async (t) => {
+  const { url, secret } = await startMcpServer(t);
+  const apiKey = "sk-or-v1-" + "a".repeat(64);
+  let calls = 0;
+  const bodies: string[] = [];
+  const send: typeof fetch = async (input, init) => {
+    calls++;
+    assert.equal(String(input), "https://openrouter.ai/api/v1/chat/completions");
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), `Bearer ${apiKey}`);
+    const body = String(init?.body);
+    bodies.push(body);
+    assert.doesNotMatch(body, new RegExp(apiKey));
+    if (calls === 1) return Response.json({
+      choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "call-1", type: "function", function: { name: "describe", arguments: "{}" } }] }, finish_reason: "tool_calls" }],
+      usage: { prompt_tokens: 8, completion_tokens: 3 },
+    });
+    return Response.json({ choices: [{ message: { role: "assistant", content: "External MCP check passed.", tool_calls: [] }, finish_reason: "stop" }], usage: { prompt_tokens: 11, completion_tokens: 4 } });
+  };
+  const client = new OpenRouterClient(
+    { apiKey, model: "provider/test-model", maxRequests: 3 },
+    new HarnessMcpAdapter({ url, signingSecret: secret }),
+    send,
+  );
+  const report = await client.run("Discover permitted tools and call describe.");
+  assert.equal(report.completed, true);
+  assert.equal(report.requests, 2);
+  assert.equal(report.steps.length, 1);
+  assert.equal(report.steps[0]?.call.name, "describe");
+  assert.equal(report.steps[0]?.result.ok, true);
+  assert.equal(report.usage.length, 2);
+  assert.match(report.finalText ?? "", /passed/);
+  assert.ok(JSON.parse(bodies[0]!).tools.some((tool: { function: { name: string } }) => tool.function.name === "deliver"));
+  assert.ok(JSON.parse(bodies[1]!).messages.some((message: { role: string; tool_call_id?: string }) => message.role === "tool" && message.tool_call_id === "call-1"));
+  assert.doesNotMatch(JSON.stringify(report), /sk-or-v1-/);
+});
+
+test("OpenRouter quota errors stop without Gemini or paid-provider fallback", async (t) => {
+  const { url, secret } = await startMcpServer(t);
+  let calls = 0;
+  const client = new OpenRouterClient(
+    { apiKey: "fixture-key", model: "provider/model", maxRequests: 5 },
+    new HarnessMcpAdapter({ url, signingSecret: secret }),
+    async () => { calls++; return Response.json({ error: { message: "limited" } }, { status: 429 }); },
+  );
+  const report = await client.run("Run the fictional check.");
+  assert.equal(calls, 1);
+  assert.equal(report.quotaExceeded, true);
+  assert.equal(report.completed, false);
+  assert.match(report.errors[0] ?? "", /no fallback/);
+});
+
+test("OpenRouter API key is removed from exported integration diagnostics", () => {
+  const key = "sk-or-v1-" + "b".repeat(64);
+  const value = sanitizeIntegration({ OPENROUTER_API_KEY: key }, { OPENROUTER_API_KEY: key });
+  assert.doesNotMatch(JSON.stringify(value), new RegExp(key));
+  assert.match(JSON.stringify(value), /redacted/);
 });

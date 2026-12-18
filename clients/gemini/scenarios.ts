@@ -3,8 +3,8 @@ import type { OrderInput } from "../../src/types/order.js";
 // Fictional client data only. The world binding and credentials are held by
 // the trusted local adapter, not by the external Gemini client.
 export const discoveryInstruction = [
-  "Discover the permitted MCP tools, then submit one fictional Factory-style new_product order",
-  "for a fictional library desk. Use only fictional data. Do not request credentials.",
+  "Discover the permitted MCP tools, then submit the one pre-bound fictional library order using no arguments.",
+  "Use only the order provided by the trusted adapter. Do not invent or change its order ID or fields, and do not request credentials.",
 ].join(" ");
 
 export const deliveryInstruction = [

@@ -190,7 +190,8 @@ export class ConversationStore {
     stage: "planning" | "discovery" = "discovery",
     metered = false,
   ) {
-    const settings = budgetSettings(process.env);
+    const sandboxBudgetSelected = process.env.SIMHOURS_BUDGET_USD !== undefined;
+    const settings = metered || sandboxBudgetSelected ? budgetSettings(process.env) : undefined;
     if (!Number.isInteger(limit) || limit < 1 || limit > 124 || (metered && !settings))
       throw new ModelFailure("budget");
     const count = this.data.calls.filter((c) => c.stage === "planning").length;
@@ -199,7 +200,7 @@ export class ConversationStore {
     const file = this.ledger();
     const exists = fs.existsSync(file);
     const old = exists ? JSON.parse(fs.readFileSync(file, "utf8")) : "0";
-    if (old?.blocked || (exists && !settings)) throw new ModelFailure("budget");
+    if (old?.blocked || (exists && metered && !settings)) throw new ModelFailure("budget");
     if (settings) {
       const current =
         typeof old === "object"

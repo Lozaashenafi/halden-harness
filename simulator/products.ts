@@ -285,8 +285,12 @@ export function reservation(id: string, stock: number): DeliverInput {
   return { ...event(id), kind: "copy.request", payload: { reservation: id, isbn: "Novel", stock } };
 }
 export function cases(m: Mold): Case[] {
-  if (m.rules[0]!.id === "B1")
-    return [
+  const bindProduct = (c: Case): Case => ({
+    ...c,
+    input: { ...c.input, product_id: m.productId },
+  });
+  if (m.rules[0]!.id === "B1") {
+    const suite: Case[] = [
       {
         id: "available",
         input: reservation("one", 3),
@@ -305,6 +309,8 @@ export function cases(m: Mold): Case[] {
       },
       { id: "invalid", input: reservation("bad", -1), status: "rejected", calls: [], state: {} },
     ];
+    return suite.map(bindProduct);
+  }
   const days = Number(m.rules[1]!.action.split(" ")[2]);
   const due = Date.parse(epoch) + days * 86400000;
   const scheduled = (id: string, time: number) => ({
@@ -326,7 +332,7 @@ export function cases(m: Mold): Case[] {
     ].map((name) => [name, { asset: id, fault_id: id }]),
     state: approve === "approved" ? { due } : {},
   });
-  return [
+  const suite: Case[] = [
     {
       id: "routine",
       input: event("A"),
@@ -362,6 +368,7 @@ export function cases(m: Mold): Case[] {
       state: {},
     },
   ];
+  return suite.map(bindProduct);
 }
 export async function fixture(
   domain: "plant" | "library" = "plant",
@@ -410,7 +417,36 @@ export async function fixture(
     inputSchema: c.input,
     outputSchema: c.output,
   }));
-  const p = await plant(interval, { library, tools, call: fake(true), port: worldPort });
+  const p = await plant(interval, {
+    library,
+    tools,
+    call: fake(true),
+    port: worldPort,
+    ...(library
+      ? {
+          interview: {
+            people: [{ id: "shelf-83", role: "Librarian" }],
+            brief: "Cedar Library handles fictional copy reservations through its verified catalog service.",
+            reply: (_persona: string, question: string) => {
+              const q = question.toLowerCase();
+              if (/duplicate|repeat|idempot|twice|same reservation id|reservation id arrives/.test(q) && /fail|uncertain|response|outcome|recover|timeout|times out|ok:false|ok false/.test(q))
+                return "A repeated reservation ID replays its stored outcome without another mutation; idempotency_key equals that ID. Definite failures are rejected, uncertain outcomes remain pending for librarian reconciliation, and neither permits a success claim or alternate service call. A well-formed request is already authorized at ingress. book_hold is used once only for positive stock; queue_join is used for zero stock."
+              if (/author|approv|permission|who may/.test(q))
+                return "A well-formed copy.request is authorized at ingress; no additional approval is required. Missing identifiers or negative stock are rejected before any service call.";
+              if (/stock|availab|hold|queue|reserve|fulfil/.test(q))
+                return "For stock > 0 call book_hold once; only confirmed success reduces remaining stock by one. For stock = 0 call queue_join once and never book_hold. Both use the supplied ISBN and reservation ID.";
+              if (/duplicate|repeat|idempot|twice|same reservation id|reservation id arrives|request id/.test(q))
+                return "A repeated reservation ID replays its stored outcome and must not repeat a mutation. The idempotency_key is exactly the reservation ID; automatic retries are disabled.";
+              if (/fail|error|uncertain|response|outcome|recover|timeout|times out|ok:false|ok false/.test(q))
+                return "A definite service failure is rejected; an uncertain result is pending for librarian reconciliation. Never claim success or call the alternate service after failure. Success requires confirmation and durable state.";
+              if (/state|persist|remaining|catalog/.test(q))
+                return "The verified catalog supplies current nonnegative stock. Persist the reservation outcome; decrement remaining stock only after a confirmed book_hold. Queue outcomes do not decrement stock.";
+              return "Requests contain an ISBN, unique reservation ID, and catalog stock. Reject malformed or negative stock before service calls. Positive stock uses one confirmed book_hold; zero stock uses one queue_join. No automatic retry is allowed.";
+            },
+          },
+        }
+      : {}),
+  });
   if (library)
     Object.assign(p.order, {
       client_name: "Cedar Library",

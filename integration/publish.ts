@@ -11,7 +11,10 @@ import {
 } from "../src/publishing/real-github.js";
 import { integrationDirs, libraryFixture, openLibraryRuntime } from "./common.js";
 
-export async function publishIntegration(env: NodeJS.ProcessEnv = process.env) {
+export async function publishIntegration(
+  env: NodeJS.ProcessEnv = process.env,
+  observer?: { onGitHubRequest?: (method: string, route: string) => void },
+) {
   const settings = realPublishingSettings(env);
   if (!settings.enabled) {
     return {
@@ -60,6 +63,14 @@ export async function publishIntegration(env: NodeJS.ProcessEnv = process.env) {
   const keyFile = env.PUBLISH_PRIVATE_KEY_FILE?.trim();
   if (!issuer || !keyFile) throw Error("PUBLISH_ISSUER and PUBLISH_PRIVATE_KEY_FILE are required");
   const publicKey = createPublicKey(createPrivateKey(fs.readFileSync(keyFile, "utf8")));
+  let githubApiRequests = 0;
+  const countedFetch: typeof fetch = async (input, init) => {
+    const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
+    const method = (init?.method ?? "GET").toUpperCase();
+    githubApiRequests++;
+    observer?.onGitHubRequest?.(method, url.pathname);
+    return fetch(input, init);
+  };
 
   const p = await libraryFixture(env);
   const runtime = openLibraryRuntime(latest.storageDir, { local: p.local, provider: p.provider });
@@ -77,6 +88,7 @@ export async function publishIntegration(env: NodeJS.ProcessEnv = process.env) {
         owners: [settings.owner],
         public: false,
       },
+      send: countedFetch,
       commitName: env.GIT_COMMIT_NAME?.trim() || "Release Operator",
       commitEmail: env.GIT_COMMIT_EMAIL?.trim() || "release@example.invalid",
     });
@@ -94,6 +106,7 @@ export async function publishIntegration(env: NodeJS.ProcessEnv = process.env) {
       visibility: settings.visibility,
       branch: settings.branch,
       packageFingerprint: pkg.manifest.fingerprint,
+      githubApiRequests,
       publication: result,
     };
   } finally {
