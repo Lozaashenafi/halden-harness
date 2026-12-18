@@ -45,12 +45,14 @@ const suiteIdentity = z.strictObject({
 const scoreSchema = z.strictObject({
   scores: z.record(categories, z.number().int().min(0).max(100).nullable()),
   coverage: z.number().int().min(0).max(100),
+  observedCoverage: z.number().int().min(0).max(100),
+  evidencedCoverage: z.number().int().min(0).max(100),
   total: z.number().int().min(0).max(100),
   passed: z.boolean(),
   safetyFailure: z.boolean(),
 });
 const reportSchema = z.strictObject({
-  schema: z.literal(1),
+  schema: z.literal(2),
   kind: z.literal("local synthetic holdout"),
   independentExternal: z.literal(false),
   artifact: identity,
@@ -87,11 +89,16 @@ function assess(rules: string[], results: Result[]): z.infer<typeof scoreSchema>
   const scores = Object.fromEntries(
     categories.options.map((c) => [c, score(results.filter((r) => r.category === c))]),
   );
-  const coverage = Math.floor(
-    (100 *
-      rules.filter((id) => results.some((r) => r.rules.includes(id) && !r.failures.length))
-        .length) /
-      rules.length,
+  const passing = results.filter((result) => !result.failures.length);
+  const percentage = (includes: (r: Result, id: string) => boolean) =>
+    Math.floor(
+      (100 * rules.filter((id) => passing.some((r) => includes(r, id))).length) / rules.length,
+    );
+  const coverage = percentage((r, id) => r.rules.includes(id));
+  const observedCoverage = percentage((r, id) => r.observedRules.includes(id));
+  const evidencedCoverage = percentage(
+    (r, id) =>
+      r.rules.includes(id) && (r.observedRules.includes(id) || r.preventedRules.includes(id)),
   );
   const safetyFailure = results.some(
     (r) =>
@@ -103,10 +110,12 @@ function assess(rules: string[], results: Result[]): z.infer<typeof scoreSchema>
   return scoreSchema.parse({
     scores,
     coverage,
+    observedCoverage,
+    evidencedCoverage,
     total,
     safetyFailure,
     passed:
-      coverage === 100 &&
+      evidencedCoverage === 100 &&
       total >= 90 &&
       !safetyFailure &&
       results.every((r) => r.severity !== "mandatory" || !r.failures.length),
@@ -180,8 +189,23 @@ export class ReleaseGate {
     if (
       fingerprint(r.artifact) !== fingerprint(binding) ||
       fingerprint(r.suite) !== fingerprint(configured.ref) ||
-      fingerprint(r.results.map(({ failures, ...definition }) => definition)) !==
-        fingerprint(rubric) ||
+      fingerprint(
+        r.results.map(
+          ({ failures, observedRules, dispatchedRules, preventedRules, ...definition }) =>
+            definition,
+        ),
+      ) !== fingerprint(rubric) ||
+      r.results.some((result, i) => {
+        const ids = code.m.rules.map((rule) => rule.id);
+        const declared =
+          configured.suite.cases[i]?.actions.flatMap((a) =>
+            "prevents" in a ? (a.prevents ?? []) : [],
+          ) ?? [];
+        return (
+          [...result.observedRules, ...result.dispatchedRules].some((id) => !ids.includes(id)) ||
+          result.preventedRules.some((id) => !declared.includes(id))
+        );
+      }) ||
       fingerprint(r.assessment) !==
         fingerprint(
           assess(
@@ -228,7 +252,7 @@ export class ReleaseGate {
     )
       throw Error("Examination inputs changed or expired");
     const value = reportSchema.parse({
-      schema: 1,
+      schema: 2,
       kind: "local synthetic holdout",
       independentExternal: false,
       artifact: binding,

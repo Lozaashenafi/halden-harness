@@ -117,6 +117,16 @@ const database = z.object({
 });
 type Job = z.infer<typeof job>;
 export type Code = { m: Mold; plan: Plan };
+export type ExecutionStep = Readonly<{
+  run: string;
+  product: string;
+  version: string;
+  delivery: string;
+  subject: string;
+  flow: string;
+  step: string;
+  rule: string;
+}>;
 export type Call = (tool: string, args: Values) => Promise<unknown>;
 export class Engine {
   readonly db: z.infer<typeof database>;
@@ -125,14 +135,25 @@ export class Engine {
     private file: string,
     private policy: Policy,
     private load: (version: string) => Code,
-    private call: Call,
+    private call: (tool: string, args: Values, step: ExecutionStep) => Promise<unknown>,
     private valid: () => boolean,
+    private completedStep?: (step: ExecutionStep) => void,
   ) {
     this.db = database.parse(
       fs.existsSync(file)
         ? JSON.parse(fs.readFileSync(file, "utf8"))
         : { schema: 1, jobs: {}, subjects: {}, events: {} },
     );
+  }
+  initializeSubjects(initial: ReadonlyArray<{ subject: string; values: Values }>) {
+    if (!initial.length) return;
+    if (fs.existsSync(this.file)) throw Error("Application state already initialized");
+    for (const entry of initial) {
+      const key = hash(entry.subject);
+      if (Object.hasOwn(this.db.subjects, key)) throw Error("Duplicate initial subject");
+      this.db.subjects[key] = structuredClone(entry.values);
+    }
+    this.save();
   }
   private save() {
     write(this.file, database.parse(this.db));
@@ -332,6 +353,16 @@ export class Engine {
       while (j.index < (j.safetyOnly ? 2 : flow.steps.length)) {
         if (!this.valid()) throw Error("Inactive");
         const s = flow.steps[j.index]!;
+        const step: ExecutionStep = {
+          run: m.runId,
+          product: m.productId,
+          version: j.version,
+          delivery,
+          subject: j.subject,
+          flow: flow.id,
+          step: s.id,
+          rule: s.rule,
+        };
         const ctx = { input: j.input, state, result: j.result };
         if (s.type === "set") {
           if (["due", "last", "locked"].includes(s.key)) throw Error("Reserved state");
@@ -376,7 +407,7 @@ export class Engine {
           this.save();
           let result: ReturnType<typeof check>;
           try {
-            const response = await this.call(s.tool, args);
+            const response = await this.call(s.tool, args, step);
             if (Buffer.byteLength(JSON.stringify(response)) > 32768)
               throw Error("Oversized response");
             result = check(c.output, response);
@@ -439,6 +470,7 @@ export class Engine {
         }
         j.index++;
         this.save();
+        this.completedStep?.(step);
         if (j.status === "waiting") return this.outcome(j);
       }
       if (j.safetyOnly) {

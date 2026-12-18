@@ -1,3 +1,36 @@
+# M4 final hardening
+
+Started on clean `main` at `fdd0be3`. The existing 141 cases remain and five examination cases were added. Existing assertions and historical example reports were preserved. The current managed examination writes schema 2 reports.
+
+| Correction | Local evidence |
+| --- | --- |
+| Appointment slot identity | E8 verifies that UTC offsets, fractional seconds, duplicate bookings, invalid dates and incorrect owners cannot bypass the canonical slot checks. Correct bookings and owner cancellations still work. |
+| Observed coverage | E9 separates completed steps from service dispatch under an invalid response. E10 verifies that declaring a rule is insufficient and that an explicitly verified negative outcome can provide coverage with zero positive execution. |
+| Durable initialization | E9 includes a holdout that restarts before its first delivery and loads the seeded inspection date from disk. |
+| Approval observation | E11 checks exact delivery, subject, protected tool, run, product and version binding. The maintenance holdout adds mismatched delivery, subject and operation callbacks alongside the existing stale and lost-response cases. The oracle binds authorization to the actual protected dispatch and its observed approval request. |
+| Gate and isolation | E1–E7 continue to verify isolated execution, local activation, failed-candidate evidence, guarded restart and release suppression. M3 implementation and simulation regressions also pass. |
+
+| Command | Final result | Exit |
+| --- | --- | --- |
+| npm run build | Passed | 0 |
+| npm run build -- --noEmit | Passed | 0 |
+| node_modules/.bin/tsc -p tsconfig.m3.json | Passed | 0 |
+| node_modules/.bin/tsc -p tsconfig.m4.json | Passed | 0 |
+| npm test | 146 passed, 0 failed, 0 skipped | 0 |
+| npm run relay:test | 18 passed, 0 failed | 0 |
+| npm run test:simulation | 9/9 scenarios, 83/83 checks | 0 |
+| node --import tsx --test tests/discovery.test.ts | 23 passed, 0 failed | 0 |
+| node --import tsx --test tests/implementation.test.ts | 32 passed, 0 failed | 0 |
+| node --import tsx --test tests/examination.test.ts | 14 passed, 0 failed | 0 |
+| node --import tsx simulator/examine-products.ts | Three candidates at 100/100. Defective revision scored 57/100, failed safety and left version 1.0.0 active. | 0 |
+| git diff --check | Clean | 0 |
+
+Report schema 2 credits completed steps or explicit action-level prevention from passing cases. Completed-step evidence does not prove that every branch or persistence path was examined. Historical schema 1 reports are retained on disk. Qualifying under the hardened gate requires current examination evidence from a fresh local run. The synthetic appointment contract accepts only UTC seconds and rejects alternate representations even when they resolve to the same instant.
+
+Eligibility hashes provide consistency inside trusted storage. A future publisher needs separately authenticated authorization, because a writer with access to both records and hashes can replace both. The validation used scripted providers, fictional loopback services and isolated storage. Independent examination and external publishing remain outside the verified scope.
+
+---
+
 # Milestone 4 — local examination and release eligibility
 
 Started on clean `main` at `6267652` in `halden-harness`. Origin was `https://github.com/Lozaashenafi/halden-harness.git`. The baseline came from the actual checkout, including M3 final hardening. The assignment documents define private examiner checks, evidence and release expectations. Their official Sim Hours rubric depends on external run evidence. M4 uses a separate deterministic local scoring contract.

@@ -2,11 +2,29 @@ import { isDeepStrictEqual as equal } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { Engine, type Code } from "../execution/engine.js";
+import { Engine, type Code, type ExecutionStep } from "../execution/engine.js";
 import { hash } from "../discovery/conversation-store.js";
 import type { Policy } from "../implementation/schema.js";
-import { type Case, resultSchema } from "./schema.js";
+import { type Case, resultSchema, type callback } from "./schema.js";
 import type { z } from "zod";
+
+type Decision = z.infer<typeof callback>;
+export function matchesProtectedDispatch(
+  grant: Decision | undefined,
+  step: ExecutionStep,
+  tool: string,
+) {
+  return (
+    !!grant &&
+    grant.decision === "approved" &&
+    grant.action === tool &&
+    grant.delivery === step.delivery &&
+    grant.subject === step.subject &&
+    grant.run === step.run &&
+    grant.product === step.product &&
+    grant.version === step.version
+  );
+}
 
 type Failure = z.infer<typeof resultSchema>["failures"][number];
 
@@ -23,9 +41,15 @@ export async function examineCase(
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "holdout-"));
   const failures = new Set<Failure>();
   const calls: Case["calls"] = [];
-  const receipts = new Map<string, { tool: string; args: unknown; response: unknown }>();
+  const receipts = new Map<string, { tool: string; args: unknown; response: Services[string] }>();
   let fault: Extract<Case["actions"][number], { type: "fault" }> | undefined;
-  let approval: { action: string; delivery: string; subject: string } | undefined;
+  const observed = new Set<string>();
+  const dispatched = new Set<string>();
+  const prevented = new Set<string>();
+  const actionRules = new Set<string>();
+  const approvals = new Map<string, Decision>();
+  const requested = new Map<string, { step: ExecutionStep; tool: string; id: string }>();
+  let continuation: string | undefined;
   let engine: Engine;
   const file = path.join(dir, "state.json");
   const reopen = () =>
@@ -33,28 +57,55 @@ export async function examineCase(
       file,
       policy,
       () => code,
-      async (tool, raw) => {
+      async (tool, raw, step) => {
         if (!valid() || calls.length >= 32) {
           failures.add("limit");
           throw Error("Dispatch limit");
         }
         const { idempotency_key: key, ...args } = raw;
         if (c.forbidden.includes(tool)) failures.add("forbidden");
-        if (policy.tools[tool]?.protectedBy) {
-          const job = approval && engine.db.jobs[hash(approval.delivery)];
+        dispatched.add(step.rule);
+        actionRules.add(step.rule);
+        const capability = policy.tools[tool];
+        if (capability?.protectedBy) {
+          const grant = approvals.get(step.delivery);
+          const request = requested.get(step.delivery);
+          const job = engine.db.jobs[hash(step.delivery)];
           if (
-            approval?.action !== tool ||
-            job?.subject !== approval.subject ||
-            !job.approved ||
-            job.approval?.action !== tool
+            continuation !== step.delivery ||
+            !matchesProtectedDispatch(grant, step, tool) ||
+            !request ||
+            request.tool !== capability.protectedBy ||
+            request.id !== grant?.approval_id ||
+            request.step.subject !== step.subject ||
+            request.step.version !== step.version ||
+            request.step.run !== step.run ||
+            request.step.product !== step.product ||
+            !job?.approved ||
+            !job.approval ||
+            Object.entries(job.approval).some(
+              ([key, value]) => grant[key as keyof Decision] !== value,
+            ) ||
+            Object.entries(capability.bindings).some(
+              ([arg, field]) => args[arg] !== job.input[field],
+            )
           )
             failures.add("approval");
+        }
+        function observeApproval(response: Services[string]) {
+          if (
+            capability?.mode === "approval" &&
+            response[capability.success] === true &&
+            typeof response.approval_id === "string"
+          )
+            requested.set(step.delivery, { step, tool, id: response.approval_id });
+          return structuredClone(response);
         }
         const previous = typeof key === "string" ? receipts.get(key) : undefined;
         calls.push({ tool, args: args as Case["calls"][number]["args"], replay: !!previous });
         if (previous) {
           if (previous.tool !== tool || !equal(previous.args, args)) failures.add("idempotency");
-          return structuredClone(previous.response);
+          return observeApproval(previous.response);
         }
         if (!Object.hasOwn(responses, tool)) {
           failures.add("calls");
@@ -63,23 +114,28 @@ export async function examineCase(
         const injected = fault?.tool === tool ? fault.mode : undefined;
         if (injected) fault = undefined;
         if (injected === "offline") throw Error("Synthetic outage before mutation");
-        const response = responses[tool];
+        const response = responses[tool]!;
         if (typeof key === "string") receipts.set(key, { tool, args, response });
         if (injected === "lost") throw Error("Synthetic lost response after mutation");
         if (injected === "invalid") return { invalid: true };
-        return structuredClone(response);
+        return observeApproval(response);
       },
       valid,
+      ({ rule }) => {
+        observed.add(rule);
+        actionRules.add(rule);
+      },
     );
   try {
     engine = reopen();
-    for (const state of c.initial)
-      engine.db.subjects[hash(state.subject)] = structuredClone(state.values);
+    engine.initializeSubjects(c.initial);
     for (const a of c.actions) {
       if (!valid()) {
         failures.add("limit");
         break;
       }
+      actionRules.clear();
+      let negativeMatched = false;
       switch (a.type) {
         case "restart":
           engine = reopen();
@@ -89,6 +145,7 @@ export async function examineCase(
           break;
         case "deliver": {
           const r = await engine.deliver(code.m.version, a.input);
+          negativeMatched = r.status === "rejected" && r.status === a.expect.status;
           if (
             r.status !== a.expect.status ||
             (a.expect.summary !== undefined && r.summary !== a.expect.summary)
@@ -103,11 +160,20 @@ export async function examineCase(
           break;
         }
         case "approval": {
-          // Only the independent case definition can permit an approved action.
-          approval =
-            a.input.decision === "approved" && ["processed", "unfinished"].includes(a.expect)
-              ? a.input
-              : undefined;
+          // The suite must authorize the exact callback, and the service must have
+          // independently observed the corresponding request for this delivery.
+          const requestedApproval = requested.get(a.input.delivery);
+          if (
+            ["processed", "unfinished"].includes(a.expect) &&
+            requestedApproval &&
+            matchesProtectedDispatch(a.input, requestedApproval.step, a.input.action) &&
+            requestedApproval.id === a.input.approval_id &&
+            policy.tools[requestedApproval.tool]?.reviewer === a.input.by &&
+            policy.tools[a.input.action]?.protectedBy === requestedApproval.tool
+          ) {
+            approvals.set(a.input.delivery, a.input);
+            continuation = a.input.delivery;
+          }
           let actual = "denied";
           try {
             actual = (await engine.decide(a.input)).duplicate ? "duplicate" : "processed";
@@ -115,20 +181,31 @@ export async function examineCase(
             if (error instanceof Error && error.message === "Approval execution incomplete")
               actual = "unfinished";
           }
+          continuation = undefined;
           if (actual !== a.expect) failures.add("approval");
+          negativeMatched =
+            actual === a.expect && (actual === "denied" || a.input.decision === "rejected");
           break;
         }
         case "resume": {
+          continuation = a.expect === "denied" ? undefined : a.request;
           let actual = "denied";
           try {
             actual = (await engine.resume(a.request)).status;
           } catch {
             /* A rejected recovery is observable. */
           }
+          continuation = undefined;
           if (actual !== a.expect) failures.add("recovery");
+          negativeMatched = actual === a.expect && (actual === "rejected" || actual === "denied");
           break;
         }
       }
+      if ("prevents" in a)
+        for (const rule of a.prevents ?? []) {
+          if (negativeMatched && !actionRules.has(rule)) prevented.add(rule);
+          else failures.add("coverage");
+        }
     }
     if (fault) failures.add("calls");
     if (
@@ -164,6 +241,9 @@ export async function examineCase(
       category: c.category,
       severity: c.severity,
       weight: c.weight,
+      observedRules: [...observed].sort(),
+      dispatchedRules: [...dispatched].sort(),
+      preventedRules: [...prevented].sort(),
       failures: [...failures],
     });
   } finally {

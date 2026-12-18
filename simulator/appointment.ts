@@ -21,8 +21,16 @@ const requirements = {
   "Cancel the customer's own future booking": "A2",
 };
 const constraints = ["Use virtual time and preserve slot ownership"];
+// One representation serves both the interpreter's subject keys and the service's slot keys.
+function slotTime(slot: unknown): number {
+  if (typeof slot !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(slot)) return NaN;
+  const at = Date.parse(slot);
+  return Number.isFinite(at) && new Date(at).toISOString() === slot.replace(/Z$/, ".000Z")
+    ? at
+    : NaN;
+}
 const policy: Policy = {
-  guardId: "calendar-owner-v1",
+  guardId: "calendar-owner-v2",
   requirements,
   constraints,
   schedules: {},
@@ -46,7 +54,7 @@ const policy: Policy = {
     ]),
   ),
   guard: (tool, input, _approved, _locked, { at, state }) => {
-    const slot = typeof input.slot === "string" ? Date.parse(input.slot) : NaN;
+    const slot = slotTime(input.slot);
     if (!Number.isFinite(slot) || slot <= at) return false;
     if (tool === "calendar_book") return state.booked !== true;
     return (
@@ -62,6 +70,7 @@ function service(): Call {
   const slots = new Map<unknown, { customer: unknown; appointment: unknown }>();
   const receipts = new Map<unknown, { ok: boolean }>();
   return async (tool, args) => {
+    if (!Number.isFinite(slotTime(args.slot))) return { ok: false };
     const old = receipts.get(args.idempotency_key);
     if (old) return old;
     const booking = slots.get(args.slot);

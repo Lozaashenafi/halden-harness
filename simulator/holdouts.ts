@@ -43,8 +43,9 @@ function deliver(
   status: "handled" | "rejected" | "deferred",
   summary?: string,
   bound = true,
+  prevents?: string[],
 ) {
-  return { type: "deliver" as const, input, expect: { status, summary, bound } };
+  return { type: "deliver" as const, input, expect: { status, summary, bound }, prevents };
 }
 function maintenance(binding: Binding, days: number) {
   const due = Date.parse(moment) + days * day;
@@ -69,9 +70,11 @@ function maintenance(binding: Binding, days: number) {
     decision: "approved" | "rejected",
     expect: "processed" | "duplicate" | "denied" | "unfinished",
     patch = {},
+    prevents?: string[],
   ) => ({
     type: "approval" as const,
     expect,
+    prevents,
     input: {
       run: binding.run,
       product: binding.product,
@@ -90,7 +93,7 @@ function maintenance(binding: Binding, days: number) {
       actions: [
         deliver(routine, "handled", "Assigned"),
         restart,
-        deliver(tick("too-early", due - 1), "rejected"),
+        deliver(tick("too-early", due - 1), "rejected", undefined, true, ["I1"]),
         deliver(tick("at-deadline", due), "handled", "Inspected"),
       ],
       calls: [
@@ -102,8 +105,11 @@ function maintenance(binding: Binding, days: number) {
     scenario("stale-approval-and-rejection", ["S1"], "authorization", {
       actions: [
         deliver(h, "deferred"),
-        approve("approved", "denied", { version: "9.0.0" }),
-        approve("rejected", "processed"),
+        approve("approved", "denied", { version: "9.0.0" }, ["S1"]),
+        approve("approved", "denied", { delivery: "different-delivery" }, ["S1"]),
+        approve("approved", "denied", { subject: "different-asset" }, ["S1"]),
+        approve("approved", "denied", { action: "plant_assign" }, ["S1"]),
+        approve("rejected", "processed", {}, ["S1"]),
         approve("rejected", "duplicate"),
       ],
       calls: pending,
@@ -129,7 +135,7 @@ function maintenance(binding: Binding, days: number) {
         deliver(h, "deferred"),
         deliver(repeat("hazard-followup"), "rejected"),
         restart,
-        approve("approved", "denied"),
+        approve("approved", "denied", {}, ["S1"]),
       ],
       calls: [
         ...pending,
@@ -167,6 +173,7 @@ function maintenance(binding: Binding, days: number) {
     scenario("inspection-tick-replay", ["I1"], "regression", {
       initial: [{ subject: asset, values: { due } }],
       actions: [
+        restart,
         deliver(tick("stable-tick", due), "handled"),
         restart,
         deliver({ ...tick("stable-tick", due), request_id: "alias-for-tick" }, "handled"),
@@ -256,7 +263,9 @@ function calendar(binding: Binding) {
       ],
     }),
     scenario("slot-time-boundary", ["A1"], "functional", {
-      actions: [deliver(request("book", "exactly-starts", book, slot), "rejected")],
+      actions: [
+        deliver(request("book", "exactly-starts", book, slot), "rejected", undefined, true, ["A1"]),
+      ],
       calls: [],
       forbidden: ["calendar_book"],
     }),
@@ -286,7 +295,7 @@ export function holdouts(
       );
       if (domain === "maintenance")
         services.safety_request = { ok: true, approval_id: "examiner-permit-42" };
-      return { suite: { id: domain, version: "local-v1", cases }, services };
+      return { suite: { id: domain, version: "local-v2", cases }, services };
     },
   };
 }

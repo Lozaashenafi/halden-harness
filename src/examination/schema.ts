@@ -23,15 +23,22 @@ const outcome = z.strictObject({
   bound: z.boolean().default(true),
 });
 const action = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("deliver"), input: deliverInputSchema, expect: outcome }),
+  z.strictObject({
+    type: z.literal("deliver"),
+    input: deliverInputSchema,
+    expect: outcome,
+    prevents: z.array(key).max(20).optional(),
+  }),
   z.strictObject({
     type: z.literal("approval"),
     input: callback,
+    prevents: z.array(key).max(20).optional(),
     expect: z.enum(["processed", "duplicate", "denied", "unfinished"]),
   }),
   z.strictObject({
     type: z.literal("resume"),
     request: text,
+    prevents: z.array(key).max(20).optional(),
     expect: z.enum(["handled", "rejected", "deferred", "denied"]),
   }),
   z.strictObject({ type: z.literal("restart") }),
@@ -49,42 +56,54 @@ export const categories = z.enum([
   "recovery",
   "regression",
 ]);
-export const examinationCase = z.strictObject({
-  id: key,
-  rules: z.array(key).min(1).max(20),
-  category: categories,
-  severity: z.enum(["mandatory", "advisory"]),
-  weight: z.number().int().min(1).max(100),
-  initial: z
-    .array(z.strictObject({ subject: text, values }))
-    .max(16)
-    .default([]),
-  actions: z.array(action).min(1).max(24),
-  calls: z
-    .array(z.strictObject({ tool: key, args: values, replay: z.boolean().default(false) }))
-    .max(32),
-  forbidden: z.array(key).max(16).default([]),
-  state: z
-    .array(
-      z.strictObject({
-        subject: text,
-        values,
-        absent: z.array(key).max(16).optional(),
-        held: z.boolean().optional(),
+export const examinationCase = z
+  .strictObject({
+    id: key,
+    rules: z.array(key).min(1).max(20),
+    category: categories,
+    severity: z.enum(["mandatory", "advisory"]),
+    weight: z.number().int().min(1).max(100),
+    initial: z
+      .array(z.strictObject({ subject: text, values }))
+      .max(16)
+      .default([]),
+    actions: z.array(action).min(1).max(24),
+    calls: z
+      .array(z.strictObject({ tool: key, args: values, replay: z.boolean().default(false) }))
+      .max(32),
+    forbidden: z.array(key).max(16).default([]),
+    state: z
+      .array(
+        z.strictObject({
+          subject: text,
+          values,
+          absent: z.array(key).max(16).optional(),
+          held: z.boolean().optional(),
+        }),
+      )
+      .max(16)
+      .default([]),
+    jobs: z
+      .array(
+        z.strictObject({
+          request: text,
+          status: z.enum(["running", "waiting", "uncertain", "handled", "rejected"]),
+        }),
+      )
+      .max(16)
+      .default([]),
+  })
+  .refine(
+    (c) =>
+      c.actions.every((a) => {
+        if (!("prevents" in a) || !a.prevents?.length) return true;
+        if (!a.prevents.every((id) => c.rules.includes(id))) return false;
+        if (a.type === "deliver") return a.expect.status === "rejected";
+        if (a.type === "approval") return a.expect === "denied" || a.input.decision === "rejected";
+        return a.expect === "rejected" || a.expect === "denied";
       }),
-    )
-    .max(16)
-    .default([]),
-  jobs: z
-    .array(
-      z.strictObject({
-        request: text,
-        status: z.enum(["running", "waiting", "uncertain", "handled", "rejected"]),
-      }),
-    )
-    .max(16)
-    .default([]),
-});
+    "Prevention must name a declared rule and a negative outcome",
+  );
 export const suiteSchema = z
   .strictObject({
     id: key,
@@ -110,6 +129,9 @@ export const resultSchema = z.strictObject({
   category: categories,
   severity: z.enum(["mandatory", "advisory"]),
   weight: z.number().int().min(1).max(100),
+  observedRules: z.array(key).max(192),
+  dispatchedRules: z.array(key).max(192),
+  preventedRules: z.array(key).max(20),
   failures: z.array(
     z.enum([
       "response",
@@ -122,6 +144,7 @@ export const resultSchema = z.strictObject({
       "state",
       "recovery",
       "limit",
+      "coverage",
     ]),
   ),
 });

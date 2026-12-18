@@ -6,7 +6,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { scenario, rejectUnknownAsset } from "../simulator/examine-products.js";
 import { event } from "../simulator/products.js";
-import { examineCase } from "../src/examination/oracle.js";
+import { examineCase, matchesProtectedDispatch } from "../src/examination/oracle.js";
 import { suiteSchema } from "../src/examination/schema.js";
 import { hash } from "../src/discovery/conversation-store.js";
 import { validatePlan, type Plan } from "../src/implementation/schema.js";
@@ -406,4 +406,181 @@ test("E7 examined run cannot fall back to development activation after restart",
   });
   assert.equal((await dropped.deliveryManager.deliver(event("no-fallback"))).status, "rejected");
   await dropped.shutdown();
+});
+
+test("E8 calendar rejects alternate spellings of a booked slot and preserves owner checks", async (t) => {
+  const s = await scenario("appointment");
+  t.after(s.close);
+  await s.submit();
+  await s.runtime.examineLocal(root);
+  s.runtime.qualifyLocal(root);
+  s.runtime.activateExaminedLocal(root, null);
+  const slot = "2026-06-15T18:00:00Z";
+  const payload = { slot, appointment: "signed-up", customer: "owner", event: "original" };
+  const input = {
+    product_id: "calendar",
+    request_id: "first",
+    kind: "slot.book",
+    virtual_now: "2026-06-14T08:00:00Z",
+    payload,
+  };
+  const deliver = s.runtime.deliveryManager.deliver;
+  assert.equal((await deliver(input)).status, "handled");
+  for (const [i, alternate] of [
+    "2026-06-15T20:00:00+02:00",
+    "2026-06-15T18:00:00.000Z",
+    "2026-06-15T18:00:00+00:00",
+  ].entries()) {
+    assert.equal(Date.parse(alternate), Date.parse(slot));
+    assert.equal(
+      (
+        await deliver({
+          ...input,
+          request_id: "second-" + i,
+          payload: { ...payload, slot: alternate, event: "second-" + i, customer: "other" },
+        })
+      ).status,
+      "rejected",
+    );
+    assert.equal(
+      (
+        await deliver({
+          ...input,
+          request_id: "cancel-" + i,
+          kind: "slot.cancel",
+          payload: { ...payload, slot: alternate, event: "cancel-" + i },
+        })
+      ).status,
+      "rejected",
+    );
+  }
+  assert.equal(
+    (
+      await deliver({
+        ...input,
+        request_id: "bad-date",
+        payload: { ...payload, event: "bad-date", slot: "2026-06-31T18:00:00Z" },
+      })
+    ).status,
+    "rejected",
+  );
+  assert.equal(
+    (
+      await deliver({
+        ...input,
+        request_id: "wrong-owner",
+        kind: "slot.cancel",
+        payload: { ...payload, event: "wrong-owner", customer: "other" },
+      })
+    ).status,
+    "rejected",
+  );
+  assert.equal(
+    (
+      await deliver({
+        ...input,
+        request_id: "owner-cancel",
+        kind: "slot.cancel",
+        payload: { ...payload, event: "owner-cancel" },
+      })
+    ).status,
+    "handled",
+  );
+  assert.deepEqual(
+    s.p.calls.filter((tool) => tool.startsWith("calendar_")),
+    ["calendar_book", "calendar_cancel"],
+  );
+});
+
+test("E9 seeded inspection state survives an immediate restart and records actual coverage", async (t) => {
+  const s = await scenario("maintenance");
+  t.after(s.close);
+  await s.submit();
+  const report = await s.runtime.examineLocal(root);
+  const replay = report.results.find((c) => c.case === "inspection-tick-replay")!;
+  assert.deepEqual(replay.failures, []);
+  assert.deepEqual(replay.observedRules, ["I1"]);
+  assert.deepEqual(replay.dispatchedRules, ["I1"]);
+  const approval = report.results.find((c) => c.case === "stale-approval-and-rejection")!;
+  assert.deepEqual(approval.observedRules, ["S1"]);
+  assert.deepEqual(approval.preventedRules, ["S1"]);
+  const invalid = report.results.find((c) => c.case === "invalid-service-reply")!;
+  assert.deepEqual(invalid.observedRules, []);
+  assert.deepEqual(invalid.dispatchedRules, ["R1"]);
+  assert.equal(report.assessment.evidencedCoverage, 100);
+});
+
+for (const explicitlyPrevented of [false, true]) {
+  test("E10 declared-only versus evidenced negative coverage " + explicitlyPrevented, async (t) => {
+    const s = await scenario("library");
+    t.after(s.close);
+    await s.submit();
+    const original = s.examination.suite;
+    s.examination.suite = (binding) => {
+      const { suite, services } = original(binding);
+      return {
+        suite: {
+          ...suite,
+          cases: [
+            {
+              id: "unavailable-inventory",
+              rules: ["B1"],
+              category: "functional",
+              weight: 10,
+              severity: "mandatory",
+              calls: [],
+              actions: [
+                {
+                  type: "deliver",
+                  input: {
+                    product_id: binding.product,
+                    kind: "copy.request",
+                    request_id: "negative-inventory",
+                    virtual_now: "2026-06-12T00:00:00Z",
+                    payload: { isbn: "invalid", reservation: "negative", stock: -1 },
+                  },
+                  expect: { status: "rejected" },
+                  prevents: explicitlyPrevented ? ["B1"] : undefined,
+                },
+              ],
+            },
+          ],
+        },
+        services,
+      };
+    };
+    const report = await s.runtime.examineLocal(root);
+    assert.equal(report.assessment.coverage, 100);
+    assert.equal(report.assessment.observedCoverage, 0);
+    assert.equal(report.assessment.evidencedCoverage, explicitlyPrevented ? 100 : 0);
+    assert.equal(report.assessment.passed, explicitlyPrevented);
+    if (explicitlyPrevented) assert.equal(s.runtime.qualifyLocal(root).value.outcome, "passed");
+    else assert.throws(() => s.runtime.qualifyLocal(root), /failed/);
+  });
+}
+
+test("E11 protected dispatch must match the approved delivery, subject, operation and version", () => {
+  const step = {
+    run: "run",
+    product: "product",
+    version: root,
+    delivery: "delivery",
+    subject: "asset",
+    flow: "f",
+    step: "s",
+    rule: "S1",
+  };
+  const grant = {
+    ...step,
+    action: "clear",
+    approval_id: "permit",
+    by: "officer",
+    decision: "approved" as const,
+  };
+  assert.ok(matchesProtectedDispatch(grant, step, "clear"));
+  for (const key of ["delivery", "subject", "run", "product", "version"] as const)
+    assert.equal(matchesProtectedDispatch(grant, { ...step, [key]: "other" }, "clear"), false);
+  assert.equal(matchesProtectedDispatch(grant, step, "different_operation"), false);
+  assert.equal(matchesProtectedDispatch({ ...grant, decision: "rejected" }, step, "clear"), false);
+  assert.equal(matchesProtectedDispatch(undefined, step, "clear"), false);
 });
