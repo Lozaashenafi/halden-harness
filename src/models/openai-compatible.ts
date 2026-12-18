@@ -85,12 +85,24 @@ export class OpenAICompatible implements Provider {
   }
 }
 
-export function configuredProvider(env = process.env) {
+export function providerSettings(env: NodeJS.ProcessEnv) {
   const sandbox =
-    env.SIMHOURS_MODEL_OPENAI_BASE_URL !== undefined || env.SIMHOURS_MODEL_API_KEY !== undefined;
+    env.SIMHOURS_BUDGET_USD !== undefined ||
+    env.SIMHOURS_MODEL_OPENAI_BASE_URL !== undefined ||
+    env.SIMHOURS_MODEL_API_KEY !== undefined;
   const base = sandbox ? env.SIMHOURS_MODEL_OPENAI_BASE_URL : env.MODEL_BASE_URL;
   const key = sandbox ? env.SIMHOURS_MODEL_API_KEY : env.MODEL_API_KEY;
-  if (process.env.NODE_TEST_CONTEXT || !base || !key || !env.MODEL_ID)
+  if (
+    !base?.trim() ||
+    !key?.trim() ||
+    !env.MODEL_ID?.trim() ||
+    (sandbox && !env.SIMHOURS_BUDGET_USD?.trim())
+  )
     throw new ModelFailure("configuration");
-  return new OpenAICompatible(base, key, env.MODEL_ID);
+  return { base, key, model: env.MODEL_ID };
+}
+export function configuredProvider(env = process.env) {
+  if (process.env.NODE_TEST_CONTEXT) throw new ModelFailure("configuration");
+  const { base, key, model } = providerSettings(env);
+  return new OpenAICompatible(base, key, model);
 }

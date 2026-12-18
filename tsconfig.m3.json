@@ -4,6 +4,7 @@
   "include": [
     "src/**/*.ts",
     "tests/implementation.test.ts",
+    "tests/approval-crash.ts",
     "simulator/products.ts",
     "simulator/build-and-run.ts"
   ],

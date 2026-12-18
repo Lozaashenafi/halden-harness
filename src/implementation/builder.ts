@@ -17,7 +17,11 @@ import { Engine } from "../execution/engine.js";
 
 function contracts(profile: LocalProfile) {
   const { guard, ...definitions } = profile.policy;
-  return definitions;
+  if (typeof guard !== "function" || !definitions.guardId?.trim())
+    throw Error("Missing authorization policy");
+  const source = Function.prototype.toString.call(guard);
+  if (source.includes("[native code]")) throw Error("Unidentifiable authorization guard");
+  return { ...definitions, guardFingerprint: hash(source) };
 }
 const digest = (v: unknown) => hash(JSON.stringify(v));
 const read = (dir: string, name: string) =>
@@ -34,9 +38,12 @@ function localOnly(order: OrderInput, profile: LocalProfile) {
   )
     throw Error("Local endpoint required");
 }
-function manifest(m: Mold, a: Plan, parts: unknown, created: string) {
+function manifest(m: Mold, a: Plan, parts: unknown[], created: string) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    policyFingerprint: digest(parts[0]),
+    guardId: (parts[0] as ReturnType<typeof contracts>).guardId,
+    guardFingerprint: (parts[0] as ReturnType<typeof contracts>).guardFingerprint,
     run: m.runId,
     product: m.productId,
     implementation: m.version,
@@ -133,6 +140,9 @@ export class Artifacts {
   }
   engine(valid: () => boolean) {
     const client = new WorldClient(this.order.world.mcp_url, this.order.world.app_token);
+    const policy = this.profile.policy;
+    const guard = policy.guard;
+    const bound = structuredClone(contracts(this.profile));
     return new Engine(
       path.join(this.root, "private-state.json"),
       this.profile.policy,
@@ -142,7 +152,11 @@ export class Artifacts {
         return this.load(v);
       },
       (tool, args) => client.call(tool, args, { attempts: 1, timeoutMs: 3000 }),
-      valid,
+      () =>
+        valid() &&
+        policy === this.profile.policy &&
+        policy.guard === guard &&
+        equal(bound, contracts(this.profile)),
     );
   }
 }
@@ -215,7 +229,7 @@ export async function build(
         throw Error("Contract drift");
     }
     const clean = sanitizer(order);
-    const trusted = contracts(local);
+    const trusted = structuredClone(contracts(local));
     const provider = opts.provider ?? configuredProvider();
     let a: Plan | undefined;
     record("planning");
@@ -273,7 +287,8 @@ export async function build(
     record("built");
     const { trace, report } = await verify({ plan: a, m }, local, signal, deadline);
     check();
-    const parts = [contracts(local), trace, report];
+    if (!equal(trusted, contracts(local))) throw Error("Authorization policy changed");
+    const parts = [trusted, trace, report];
     for (const [i, n] of ["service-contracts", "traceability", "verification-report"].entries())
       write(path.join(tmp, n + ".json"), parts[i]);
     write(path.join(tmp, "manifest.json"), manifest(m, a, parts, new Date().toISOString()));

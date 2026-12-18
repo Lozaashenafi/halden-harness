@@ -124,17 +124,32 @@ export class ConversationStore {
     const ids = scope(order);
     this.root = path.join(dir, "conversations", hash(ids.runId));
     this.file = path.join(this.root, hash(ids.productId), hash(ids.orderId) + ".json");
-    this.data = log.parse(
-      fs.existsSync(this.file)
-        ? JSON.parse(fs.readFileSync(this.file, "utf8"))
-        : { ...ids, records: [], calls: [] },
-    );
+    const raw = fs.existsSync(this.file)
+      ? JSON.parse(fs.readFileSync(this.file, "utf8"))
+      : { ...ids, records: [], calls: [] };
+    let migrated = false;
+    if (Array.isArray(raw.conflicts))
+      raw.conflicts = raw.conflicts.map((entry: unknown, index: number) => {
+        if (typeof entry !== "string") return entry;
+        // M2 did not bind notes to evidence. Never guess a source or grant clearance.
+        migrated = true;
+        return {
+          id: hash(JSON.stringify(["m2", ids, index, entry])),
+          requirement: "unattributed",
+          description: entry,
+          evidence: [],
+          risk: "high",
+          status: "open",
+        };
+      });
+    this.data = log.parse(raw);
     for (const row of [this.data, ...this.data.records])
       if (JSON.stringify(identity.parse(row)) !== JSON.stringify(ids))
         throw Error("Conversation binding mismatch");
     this.data.records.forEach((r, i) => {
       if (r.sequence !== i + 1 || r.id !== this.ref(i + 1)) throw Error("Invalid sequence");
     });
+    if (migrated) this.save();
   }
   private ref(n: number) {
     return evidenceId(this.data, n);

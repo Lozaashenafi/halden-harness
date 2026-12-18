@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { providerSettings } from "../src/models/openai-compatible.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -394,7 +396,8 @@ test("M17 explicit recovery uses the original key after a lost confirmation", as
 test("M18 simultaneous duplicates and rejected requests retain their first result", async (t) => {
   const p = await active(t);
   const first = await p.deliver({ ...event("bad"), kind: "unknown" });
-  assert.deepEqual(await p.deliver(event("bad")), first);
+  assert.deepEqual(await p.deliver({ ...event("bad"), kind: "unknown" }), first);
+  assert.match((await p.deliver(event("bad"))).summary!, /Conflicting request_id/);
   const outcomes = await Promise.all(Array.from({ length: 5 }, () => p.deliver(event("race"))));
   assert.equal(p.effects.length, 1);
   assert.ok(outcomes.every((o) => o.status === "handled"));
@@ -409,4 +412,285 @@ test("M19 unrecognized functional requirements and changed approval contracts bl
     if (change === "schedule") copy.specification.application.schedules.push("Weekly alerts");
     assert.throws(() => validatePlan(copy, plan, p.local.policy));
   }
+});
+
+test("H01 canonical replay and conflicting IDs survive restart, including aliases", async (t) => {
+  const p = await active(t);
+  const original = event("original");
+  const first = await p.deliver(original);
+  const alias = { ...original, request_id: "alias" };
+  await p.deliver(alias);
+  await p.runtime.shutdown();
+  const next = p.open();
+  const deliver = next.deliveryManager.deliver;
+  const reordered = {
+    ...original,
+    payload: { hazard: false, fault_id: "original", asset: "original" },
+  };
+  assert.deepEqual(await deliver(reordered), first);
+  for (const conflict of [
+    event("original", true),
+    event("original", false, "different"),
+    { ...original, kind: "other" },
+    { ...original, virtual_now: "2026-02-01T12:00:00Z" },
+    { ...alias, payload: { ...reordered.payload, hazard: true } },
+  ]) {
+    const r = await deliver(conflict);
+    assert.equal(r.status, "rejected");
+    assert.match(r.summary!, /Conflicting request_id/);
+  }
+  assert.deepEqual(await deliver(original), first);
+  assert.equal(p.effects.length, 1);
+  await next.shutdown();
+});
+
+for (const phase of ["approved", "intent", "dispatched", "confirmed"]) {
+  test("H02 restart after " + phase + " continues approval once", async (t) => {
+    const p = await active(t);
+    const d = event("interrupt", true);
+    const initial = await p.deliver(d);
+    const data = { ...p.engine.db.jobs[hash("interrupt")]!.approval!, decision: "approved" };
+    await p.runtime.shutdown();
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", "tests/approval-crash.ts", p.storageDir, p.local.endpoint, phase],
+      { stdio: ["ignore", "ignore", "pipe"], timeout: 15000 },
+    );
+    let error = "";
+    child.stderr.on("data", (chunk) => (error += chunk));
+    const [exit] = await once(child, "exit");
+    assert.equal(exit, 73, error);
+    const cleared = () => p.effects.filter(([n]) => n === "cleared_dispatch");
+    assert.equal(cleared().length, ["dispatched", "confirmed"].includes(phase) ? 1 : 0);
+    const next = p.open();
+    const engine = next.active()!.implementation().engine;
+    const job = engine.db.jobs[hash("interrupt")]!;
+    assert.equal(job.status, "running");
+    assert.ok(job.approved);
+    const callback = () => next.handleWebhook({ type: "approval.decided", data });
+    assert.deepEqual(await callback(), { ok: true, processed: true });
+    assert.deepEqual(await callback(), { ok: true, duplicate: true });
+    assert.equal(job.status, "handled");
+    assert.equal(cleared().length, 1);
+    assert.equal(
+      p.calls.filter((n) => n === "cleared_dispatch").length,
+      phase === "dispatched" ? 2 : 1,
+    );
+    assert.equal(job.confirmed.at(-1)!.key, cleared()[0]![1].idempotency_key);
+    assert.deepEqual(await next.deliveryManager.deliver(d), initial);
+    assert.equal(engine.db.subjects[hash("interrupt")]!.due, Date.parse(epoch) + 14 * 86400000);
+    await next.shutdown();
+  });
+}
+
+test("H03 changing guard code, identity or capability policy invalidates activation and execution", async (t) => {
+  const p = await active(t);
+  const policy = p.local.policy,
+    original = policy.guard,
+    id = policy.guardId;
+  const meta = JSON.parse(
+    fs.readFileSync(path.join(p.artifacts.folder(root), "manifest.json"), "utf8"),
+  );
+  assert.equal(meta.guardId, id);
+  assert.equal(meta.policyFingerprint.length, 64);
+  for (const key of ["code", "identity", "capability"]) {
+    if (key === "code") policy.guard = () => true;
+    if (key === "identity") policy.guardId = "changed";
+    if (key === "capability") policy.tools.safety_request!.reviewer = "stranger";
+    assert.throws(() => p.artifacts.load(root));
+    assert.throws(() => p.runtime.activateLocal(root, null));
+    assert.equal((await p.deliver(event(key))).status, "rejected");
+    policy.guard = original;
+    policy.guardId = id;
+    policy.tools.safety_request!.reviewer = "officer";
+  }
+  assert.equal(p.effects.length, 0);
+  assert.equal((await p.deliver(event("verified"))).status, "handled");
+});
+
+for (const pending of ["waiting", "uncertain"]) {
+  test("H04 emergency lock and escalation during " + pending + " work", async (t) => {
+    const p = await active(t);
+    const previous = event("old", pending === "waiting", "motor");
+    p.faults.lost = pending === "uncertain";
+    await p.deliver(previous);
+    const old = p.engine.db.jobs[hash("old")]!;
+    assert.equal(old.status, pending);
+    const start = p.effects.length;
+    const hazard = event("hazard", true, "motor");
+    const result = await p.deliver(hazard);
+    assert.equal(result.status, "rejected");
+    assert.deepEqual(await p.deliver(hazard), result);
+    assert.deepEqual(
+      p.effects.slice(start).map(([n]) => n),
+      ["plant_lock", "safety_notify"],
+    );
+    p.faults.lost = false;
+    await p.runtime.shutdown();
+    const next = p.open();
+    const engine = next.active()!.implementation().engine;
+    if (old.approval)
+      await assert.rejects(engine.decide({ ...old.approval, decision: "approved" }), /hold/);
+    else {
+      await assert.rejects(engine.resume("old"), /hold/);
+      const emergency = engine.db.jobs[hash("hazard")]!;
+      assert.ok(emergency.unresolvedLock);
+      await engine.resume("hazard");
+      assert.equal(emergency.status, "rejected");
+    }
+    assert.equal(
+      (await next.deliveryManager.deliver(event("routine", false, "motor"))).status,
+      "rejected",
+    );
+    assert.equal(p.effects.length, start + 2);
+    assert.equal(engine.db.jobs[hash("old")]!.status, pending);
+    await next.shutdown();
+  });
+}
+
+test("H05 M2 mixed conflict migration is durable and conservative", async (t) => {
+  const p = await active(t);
+  const log = new ConversationStore(p.ctx.dir, p.order);
+  const legacy = JSON.parse(fs.readFileSync(log.file, "utf8"));
+  register(legacy.conflicts, log.data.records, "routine dispatch", "open dispute");
+  legacy.conflicts.push("Conflicting values for inspection interval", "Unclear safety clearance");
+  fs.writeFileSync(log.file, JSON.stringify(legacy));
+  const migrated = new ConversationStore(p.ctx.dir, p.order);
+  assert.deepEqual(migrated.data.records, log.data.records);
+  assert.deepEqual(migrated.data.calls, log.data.calls);
+  assert.equal(new Set(migrated.data.conflicts.map((c) => c.id)).size, 3);
+  assert.ok(migrated.data.conflicts.every((c) => c.risk === "high" && c.status === "open"));
+  assert.deepEqual(
+    migrated.data.conflicts.slice(1).map((c) => c.description),
+    legacy.conflicts.slice(1),
+  );
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(log.file, "utf8")).conflicts,
+    migrated.data.conflicts,
+  );
+  assert.deepEqual(new ConversationStore(p.ctx.dir, p.order).data, migrated.data);
+  assert.throws(() => p.artifacts.load(root), /Evidence/);
+});
+
+test("H06 incomplete sandbox configuration never falls back to local credentials", () => {
+  const local = {
+    MODEL_ID: "script",
+    MODEL_BASE_URL: "http://127.0.0.1:9000",
+    MODEL_API_KEY: "unrelated",
+  };
+  const sandbox = {
+    SIMHOURS_BUDGET_USD: "1",
+    SIMHOURS_MODEL_OPENAI_BASE_URL: "http://127.0.0.1:9100",
+    SIMHOURS_MODEL_API_KEY: "synthetic",
+  };
+  for (let mask = 1; mask < 7; mask++) {
+    const partial = Object.fromEntries(Object.entries(sandbox).filter((_, i) => mask & (1 << i)));
+    assert.throws(() => providerSettings({ ...local, ...partial }), /configuration/);
+  }
+  assert.throws(() => providerSettings({ ...local, ...sandbox, SIMHOURS_MODEL_API_KEY: " " }));
+  assert.deepEqual(providerSettings({ ...local, ...sandbox }), {
+    base: sandbox.SIMHOURS_MODEL_OPENAI_BASE_URL,
+    key: "synthetic",
+    model: "script",
+  });
+  assert.equal(providerSettings(local).base, local.MODEL_BASE_URL);
+});
+
+test("H07 authenticated approval callbacks reject forged, stale and cross-run requests", async (t) => {
+  const p = await setup(t);
+  const secret = "whsec_" + Buffer.from("fictional-callback-only").toString("base64");
+  p.order.world.webhook_secret = secret;
+  await p.submit();
+  p.runtime.activateLocal(root, null);
+  const d = event("signed", true);
+  assert.equal((await p.deliver(d)).status, "deferred");
+  const engine = p.runtime.active()!.implementation().engine;
+  const data = { ...engine.db.jobs[hash("signed")]!.approval!, decision: "approved" };
+  const server = createHttpServer({
+    host: "127.0.0.1",
+    port: 0,
+    mcpPath: "/mcp",
+    ordersDir: p.storageDir,
+    runtime: p.runtime,
+    signingSecret: "whsec_" + Buffer.from("other").toString("base64"),
+    maxSignatureAgeSeconds: 300,
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.close();
+  });
+  let sequence = 0;
+  async function send(forged = false, age = 0, run_id = p.order.run_id) {
+    const body = JSON.stringify({ type: "approval.decided", run_id, data });
+    const id = "callback-" + ++sequence,
+      ts = String(Math.floor(Date.now() / 1000) - age);
+    const signature = buildWebhookSignature(
+      secret,
+      id,
+      ts,
+      Buffer.from(forged ? body + " " : body),
+    );
+    const res = await fetch(
+      "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/webhooks",
+      {
+        method: "POST",
+        body,
+        headers: {
+          "content-type": "application/json",
+          "webhook-id": id,
+          "webhook-timestamp": ts,
+          "webhook-signature": "v1," + signature,
+        },
+      },
+    );
+    await res.text();
+    return res.status;
+  }
+  assert.equal(await send(true), 401);
+  assert.equal(await send(false, 600), 401);
+  assert.equal(await send(false, 0, "different"), 409);
+  assert.equal(p.effects.length, 3);
+  assert.equal(await send(), 200);
+  assert.equal(await send(), 200);
+  assert.equal(p.effects.filter(([n]) => n === "cleared_dispatch").length, 1);
+  assert.equal(engine.db.jobs[hash("signed")]!.status, "handled");
+});
+
+test("H08 missing initial lock receipt still notifies safety and prevents dispatch", async (t) => {
+  const p = await active(t);
+  p.faults.lost = true;
+  const d = event("lock-lost", true);
+  assert.equal((await p.deliver(d)).status, "rejected");
+  assert.deepEqual(
+    p.effects.map((e) => e[0]),
+    ["plant_lock", "safety_notify"],
+  );
+  const job = p.engine.db.jobs[hash("lock-lost")]!;
+  assert.equal(job.unresolvedLock?.tool, "plant_lock");
+  assert.equal(job.intent?.tool, "safety_notify");
+  p.faults.lost = false;
+  await p.engine.resume("lock-lost");
+  assert.equal(job.status, "rejected");
+  assert.equal((await p.deliver(event("later", false, "lock-lost"))).status, "rejected");
+  assert.equal(p.effects.length, 2);
+});
+
+test("H09 unconfirmed protected action is unfinished until a bound replay confirms it", async (t) => {
+  const p = await active(t);
+  await p.deliver(event("pending", true));
+  const job = p.engine.db.jobs[hash("pending")]!;
+  const data = { ...job.approval!, decision: "approved" };
+  p.faults.lost = true;
+  await assert.rejects(p.engine.decide(data), /incomplete/);
+  assert.equal(job.status, "uncertain");
+  await assert.rejects(p.engine.decide({ ...data, decision: "rejected" }), /Conflicting/);
+  p.faults.lost = false;
+  await p.runtime.shutdown();
+  const next = p.open();
+  const callback = () => next.handleWebhook({ type: "approval.decided", data });
+  assert.deepEqual(await callback(), { ok: true, processed: true });
+  assert.deepEqual(await callback(), { ok: true, duplicate: true });
+  assert.equal(p.effects.filter((e) => e[0] === "cleared_dispatch").length, 1);
+  await next.shutdown();
 });

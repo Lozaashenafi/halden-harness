@@ -15,6 +15,20 @@ import type { Mold } from "../mold/schema.js";
 import type { DeliverInput, DeliveryHandlerResult } from "../types/delivery.js";
 
 type Values = Record<string, unknown>;
+// JSON object order has no delivery semantics. Preserve array order and scalar types.
+function fingerprint(value: unknown) {
+  return hash(
+    JSON.stringify(value, (_, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, v[k]]),
+          )
+        : v,
+    ),
+  );
+}
 export function evaluate(x: Expr, ctx: { input: Values; state: Values; result: Values }): unknown {
   if (typeof x !== "object") return x;
   if ("from" in x) {
@@ -57,7 +71,10 @@ const decision = z.strictObject({
   decision: z.enum(["approved", "rejected"]),
 });
 const values = z.record(z.string(), z.unknown());
+const intent = z.object({ tool: z.string(), args: values, key: z.string() });
 const job = z.object({
+  safetyOnly: z.boolean().default(false),
+  unresolvedLock: intent.optional(),
   version: z.string(),
   event: z.string(),
   subject: z.string(),
@@ -71,7 +88,7 @@ const job = z.object({
     .max(4)
     .default([]),
   nextDue: z.number().optional(),
-  intent: z.object({ tool: z.string(), args: values, key: z.string() }).optional(),
+  intent: intent.optional(),
   approval: decision.omit({ decision: true }).optional(),
   approved: z.boolean().default(false),
   first: z
@@ -90,6 +107,8 @@ const replay = z.object({
   served_by_version: z.string().optional(),
 });
 const database = z.object({
+  fingerprints: z.record(z.string(), z.string().length(64)).default({}),
+  holds: z.record(z.string(), z.string()).default({}),
   replays: z.record(z.string(), replay).default({}),
   schema: z.literal(1),
   jobs: z.record(z.string(), job),
@@ -140,6 +159,16 @@ export class Engine {
       const id = hash(d.request_id);
       const { m, plan } = this.load(version);
       if (!this.valid() || m.productId !== d.product_id) throw Error("Invalid binding");
+      const signature = fingerprint(d);
+      if (
+        (this.db.jobs[id] || this.db.replays[id] || this.db.fingerprints[id]) &&
+        this.db.fingerprints[id] !== signature
+      )
+        return {
+          status: "rejected",
+          summary: "Conflicting request_id or unverifiable legacy request",
+        };
+      this.db.fingerprints[id] = signature;
       const cached = this.db.replays[id];
       if (cached) return cached;
       const previous = this.db.jobs[id];
@@ -165,19 +194,30 @@ export class Engine {
           return result;
         }
         const state = (this.db.subjects[hash(subject)] ??= {});
-        if (typeof state.last === "number" && at < state.last) throw Error("Stale event");
-        if (
+        const safety = this.policy.safety;
+        const hazard = safety?.kind === d.kind && payload[safety.flag] === true;
+        const busy =
+          !!this.db.holds[hash(subject)] ||
           Object.values(this.db.jobs).some(
             (j) => j.subject === subject && ["running", "uncertain", "waiting"].includes(j.status),
-          )
-        )
-          throw Error("Subject locked");
+          );
+        const stale = typeof state.last === "number" && at < state.last;
+        if ((busy || stale) && !hazard) throw Error("Subject locked or stale");
+        // Never transfer clearance or replay another job's mutation for a new hazard.
+        const safetyOnly = hazard && (busy || stale);
         const rank = (f: Plan["flows"][number]) =>
           Math.min(...f.steps.map((s) => m.rules.find((r) => r.id === s.rule)!.priority));
         const flow = plan.flows
           .filter((f) => f.kind === d.kind)
           .sort((a, b) => rank(a) - rank(b))
           .find((f) => {
+            if (hazard)
+              return (
+                f.steps[0]?.type === "call" &&
+                f.steps[0].tool === safety!.lock &&
+                f.steps[1]?.type === "escalate" &&
+                f.steps[1].tool === safety!.notify
+              );
             const ctx = { input: payload, state, result: {} };
             return (
               z.boolean().parse(evaluate(f.when, ctx)) &&
@@ -189,6 +229,7 @@ export class Engine {
           version,
           subject,
           event,
+          safetyOnly,
           flow: flow.id,
           input: payload,
           at,
@@ -198,6 +239,7 @@ export class Engine {
           summary: "Processing",
         });
         started = true;
+        if (safetyOnly) this.db.holds[hash(subject)] = id;
         this.db.jobs[id] = j;
         this.db.events[event] = id;
         this.save();
@@ -235,17 +277,26 @@ export class Engine {
       if (j.status !== "waiting") {
         if (d.decision !== (j.approved ? "approved" : "rejected"))
           throw Error("Conflicting decision");
-        return { ok: true, duplicate: true };
+        if (j.status === "handled" || (!j.approved && j.status === "rejected"))
+          return { ok: true, duplicate: true };
+        if (!j.approved || !["running", "uncertain"].includes(j.status))
+          throw Error("Unfinished approval requires reconciliation");
       }
       if (d.decision === "rejected") {
         j.status = "rejected";
         j.summary = "Approval denied";
         this.save();
       } else {
-        j.approved = true;
-        j.status = "running";
-        this.save();
-        await this.run(d.delivery, j);
+        if (this.db.holds[hash(j.subject)]) throw Error("Safety hold requires reconciliation");
+        if (!j.approved) {
+          j.approved = true;
+          j.status = "running";
+          this.save();
+        }
+        // An authenticated replay can continue an interrupted approval. A persisted
+        // intent must match byte for byte and only idempotent writes are allowed.
+        const result = await this.run(d.delivery, j);
+        if (result.status !== "handled") throw Error("Approval execution incomplete");
       }
       return { ok: true, processed: true };
     });
@@ -262,8 +313,11 @@ export class Engine {
     const { m, plan } = this.load(j.version);
     const flow = plan.flows.find((f) => f.id === j.flow)!;
     const state = this.db.subjects[hash(j.subject)]!;
+    if (!this.valid() || (!j.safetyOnly && this.db.holds[hash(j.subject)]))
+      throw Error("Inactive or safety hold");
+
     try {
-      for (; j.index < flow.steps.length;) {
+      while (j.index < (j.safetyOnly ? 2 : flow.steps.length)) {
         if (!this.valid()) throw Error("Inactive");
         const s = flow.steps[j.index]!;
         const ctx = { input: j.input, state, result: j.result };
@@ -276,6 +330,11 @@ export class Engine {
           j.nextDue = j.at + s.days * 86400000;
         } else {
           const c = authorize(m, this.policy, s.tool);
+          if (
+            j.safetyOnly &&
+            s.tool !== (j.index === 0 ? this.policy.safety?.lock : this.policy.safety?.notify)
+          )
+            throw Error("Unsafe continuation");
           const approved = j.approved && j.approval?.action === s.tool;
           if (
             (c.protectedBy && !approved) ||
@@ -300,11 +359,35 @@ export class Engine {
             throw Error("Intent mismatch");
           j.intent = { tool: s.tool, args, key: stable };
           this.save();
-          const response = await this.call(s.tool, args);
-          if (Buffer.byteLength(JSON.stringify(response)) > 32768)
-            throw Error("Oversized response");
-          const result = check(c.output, response);
-          if (result[c.success] !== true) throw Error("Unconfirmed");
+          let result: ReturnType<typeof check>;
+          try {
+            const response = await this.call(s.tool, args);
+            if (Buffer.byteLength(JSON.stringify(response)) > 32768)
+              throw Error("Oversized response");
+            result = check(c.output, response);
+            if (result[c.success] !== true) throw Error("Unconfirmed");
+          } catch (error) {
+            // A lost lock receipt must not suppress the independent emergency notification.
+            const emergency = this.policy.safety;
+            if (
+              !emergency ||
+              j.index !== 0 ||
+              c.lock !== "acquire" ||
+              s.tool !== emergency.lock ||
+              j.input[emergency.flag] !== true ||
+              flow.kind !== emergency.kind ||
+              flow.steps[1]?.type !== "escalate" ||
+              flow.steps[1].tool !== emergency.notify
+            )
+              throw error;
+            j.safetyOnly = true;
+            this.db.holds[hash(j.subject)] = hash(delivery);
+            j.unresolvedLock = j.intent;
+            delete j.intent;
+            j.index++;
+            this.save();
+            continue;
+          }
           if (c.lock) state.locked = c.lock === "acquire";
           if (s.type === "approval") {
             const action = flow.steps[j.index + 1];
@@ -342,6 +425,13 @@ export class Engine {
         j.index++;
         this.save();
         if (j.status === "waiting") return this.outcome(j);
+      }
+      if (j.safetyOnly) {
+        j.status = "rejected";
+        j.summary = "Safety escalation sent. Subject held for reconciliation.";
+        j.first ??= this.outcome(j);
+        this.save();
+        return this.outcome(j);
       }
       if (j.nextDue !== undefined) state.due = j.nextDue;
       state.last = j.at;

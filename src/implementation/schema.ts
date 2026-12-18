@@ -100,7 +100,9 @@ export type Policy = {
   subject: Record<string, string>;
   event: Record<string, string>;
   approvalEvent?: string;
-  guard?: (
+  guardId: string;
+  safety?: { kind: string; flag: string; lock: string; notify: string };
+  guard: (
     name: string,
     input: Record<string, unknown>,
     approved: boolean,
@@ -209,6 +211,15 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
       )
         throw Error("Unknown input path");
     }
+    if (p.safety?.kind === flow.kind) {
+      const safety = p.safety;
+      if (
+        input.properties[safety.flag]?.type !== "boolean" ||
+        p.tools[safety.lock]?.lock !== "acquire" ||
+        p.tools[safety.notify]?.mode !== "escalate"
+      )
+        throw Error("Invalid safety policy");
+    }
     validateRefs(flow.when);
     validateRefs(flow.unless);
     if (
@@ -282,6 +293,18 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
       flow.steps.filter((s) => "tool" in s).length > 4
     )
       throw Error("Mutation limit");
+  }
+  if (p.safety) {
+    const { kind, lock, notify } = p.safety;
+    const safetyFlows = a.flows.filter(
+      (f) =>
+        f.kind === kind &&
+        f.steps[0]?.type === "call" &&
+        f.steps[0].tool === lock &&
+        f.steps[1]?.type === "escalate" &&
+        f.steps[1].tool === notify,
+    );
+    if (safetyFlows.length !== 1) throw Error("Missing unique safety escalation");
   }
   for (const r of m.rules) {
     const steps = a.flows.flatMap((f) => f.steps).filter((s) => s.rule === r.id);

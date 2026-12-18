@@ -1,3 +1,37 @@
+# M3 final hardening — local validation
+
+Started from a clean main checkout at 7fef7b2. This section supersedes the earlier M3 counts and callback coverage below. No M4 work, independent examination, real service calls, live release, dependency additions, commits or pushes.
+
+| Area | Source and verification |
+| --- | --- |
+| Delivery identity | src/execution/engine.ts stores canonical fingerprints before replay. H01 covers reordered payload keys, mismatches, aliases and restart. M18 now replays an identical unsupported kind and separately requires a conflict on changing that kind. Previously it expected the original rejection for both. No other existing assertion changed. |
+| Approval continuation | src/execution/engine.ts checks completion before acknowledging duplicates. Four H02 variants stop tests/approval-crash.ts as a child process after approval, after saving intent, after a service effect before confirmation publication, and after publishing confirmation. The parent reopens the store and retries the callback. Each observed one protected effect. H09 covers an uncertain protected response. |
+| Trusted policy | src/implementation/builder.ts, src/implementation/schema.ts and simulator/products.ts bind guard ID, source digest, permissions and safety definitions to manifest schema 2. H03 checks changed code, ID and reviewer. Existing schema 1 bundles remain untouched and cannot activate through this loader. |
+| Hazard handling | H04 covers waiting and uncertain work. H08 covers missing lock confirmation. A subject hold allows only emergency lock and escalation and blocks stale clearance or other work until reconciliation. |
+| M2 migration | src/discovery/conversation-store.ts converts legacy string notes to stable, unresolved high-risk records. H05 checks a mixed log, persistence, evidence and blocked loading. |
+| Sandbox isolation | src/models/openai-compatible.ts selects sandbox settings on any sandbox model or budget variable. H06 tests all six incomplete combinations, blank credentials and complete selection without sending a request. |
+| Authenticated callbacks | H07 posts to the loopback HTTP server. Forged and stale signatures returned 401, a mismatched run returned 409, valid and duplicate callbacks returned 200 with one protected effect. |
+| Test coverage | tests/implementation.test.ts adds 13 cases. tsconfig.m3.json includes the new crash helper. README.md describes recovery and compatibility. |
+
+## Final commands
+
+| Command | Result | Exit |
+| --- | --- | --- |
+| npm run build | Passed | 0 |
+| npm run build -- --noEmit | Passed | 0 |
+| node_modules/.bin/tsc -p tsconfig.m3.json | Passed including M3 tests and crash helper | 0 |
+| npm test | 132 passed, 0 failed, 0 skipped | 0 |
+| npm run relay:test | 18 passed, 0 failed | 0 |
+| npm run test:simulation | 9/9 scenarios, 83/83 checks | 0 |
+| node --import tsx --test tests/discovery.test.ts | 23 passed, 0 failed | 0 |
+| node --import tsx --test tests/implementation.test.ts | 32 passed, 0 failed | 0 |
+| node --import tsx simulator/build-and-run.ts | Four local builds. January 16, 9 and 30 due dates plus library hold and queue | 0 |
+| git diff --check | Clean | 0 |
+
+The standalone test suites overlap the main suite. The crash tests stop a process at atomic file publication boundaries while the same loopback service retains its idempotency records. They do not test power loss, service-side data loss or multiple writers. Approval continuation requires callback redelivery or trusted recovery. Safety holds require manual reconciliation and cannot interrupt an already dispatched action. Guard hashes do not capture closure state or transitive dependencies. The trusted host must version these explicitly. Revalidation requires a fresh verified build. Legacy delivery entries lacking fingerprints cannot safely replay. The current checks cover local nonfinancial services and standard signed HTTP callbacks. External service behavior, independent holdouts and production deployment remain unverified.
+
+---
+
 # Milestone 3 handover — local executable products
 
 ## Starting point and scope

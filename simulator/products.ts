@@ -42,6 +42,7 @@ const work = () => capability(["asset", "fault_id"]);
 function contracts(library: boolean): Policy {
   if (library)
     return {
+      guardId: "library-stock-v1",
       requirements: { "Reserve or enqueue": "B1" },
       constraints: ["Stock cannot be negative"],
       schedules: {},
@@ -58,6 +59,8 @@ function contracts(library: boolean): Policy {
         Number(input.stock) >= 0 && (name === "book_hold") === Number(input.stock) > 0,
     };
   return {
+    guardId: "plant-lockout-v1",
+    safety: { kind: "machine.fault", flag: "hazard", lock: "plant_lock", notify: "safety_notify" },
     requirements: {
       "Lock and escalate hazardous faults": "S1",
       "Assign routine work": "R1",
@@ -82,7 +85,7 @@ function contracts(library: boolean): Policy {
     guard: (name, input, approved, locked) => {
       if (name === "plant_assign") return !locked && input.hazard === false;
       if (name === "inspect_asset") return !locked && typeof input.tick === "string";
-      if (name === "plant_lock") return input.hazard === true;
+      if (name === "plant_lock" || name === "safety_notify") return input.hazard === true;
       return input.hazard === true && locked && (name !== "cleared_dispatch" || approved);
     },
   };
