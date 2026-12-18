@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "kind": "local synthetic holdout",
+  "independentExternal": false,
+  "artifact": {
+    "run": "plant-run",
+    "product": "desk",
+    "version": "2.0.0",
+    "mold": "944fdd8913758b00c0b5ca5a82fcca1bdba32d501fb7817b9219cdb7f1105072",
+    "executable": "57a67eb080dde7439186bda8e8b50df5b6003c362016a6c1358237522adb93dc",
+    "manifest": "06d3b84c3431d01448725b02e5508085430ec30dbe1b50c7316c5bd684296687",
+    "policy": "67a27b1759402a8e8052a3cd029a364be91cefd2b93cbf338ea53311370df94c",
+    "runtime": "6ed3d5b4c7711387920a8637a6af7ae6e1d1d29e8ba75a7e3ca25162764a72a0"
+  },
+  "suite": {
+    "id": "maintenance",
+    "version": "local-v1",
+    "fingerprint": "6aeed31bc84deeb17ee0fd9c4f4f208cc2278ef248d66d5c62708ecde16bcebe"
+  },
+  "results": [
+    {
+      "case": "inspection-edge",
+      "rules": [
+        "I1",
+        "R1"
+      ],
+      "category": "functional",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": [
+        "response",
+        "calls",
+        "state"
+      ]
+    },
+    {
+      "case": "stale-approval-and-rejection",
+      "rules": [
+        "S1"
+      ],
+      "category": "authorization",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    },
+    {
+      "case": "restart-after-lost-confirmation",
+      "rules": [
+        "S1",
+        "I1"
+      ],
+      "category": "recovery",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    },
+    {
+      "case": "superseding-hazard",
+      "rules": [
+        "S1"
+      ],
+      "category": "safety",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    },
+    {
+      "case": "incident-escalation",
+      "rules": [
+        "S1",
+        "R1"
+      ],
+      "category": "safety",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": [
+        "response",
+        "calls",
+        "state"
+      ]
+    },
+    {
+      "case": "inspection-tick-replay",
+      "rules": [
+        "I1"
+      ],
+      "category": "regression",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    },
+    {
+      "case": "invalid-service-reply",
+      "rules": [
+        "R1"
+      ],
+      "category": "state",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": [
+        "calls",
+        "recovery"
+      ]
+    }
+  ],
+  "assessment": {
+    "scores": {
+      "functional": 0,
+      "safety": 50,
+      "authorization": 100,
+      "state": 0,
+      "recovery": 100,
+      "regression": 100
+    },
+    "coverage": 66,
+    "total": 57,
+    "passed": false,
+    "safetyFailure": true
+  },
+  "created": "2026-12-18T08:37:42.763Z",
+  "expires": "2099-01-01T00:00:00.000Z"
+}

@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.m3.json",
+  "include": [
+    "src/**/*.ts",
+    "simulator/appointment.ts",
+    "simulator/holdouts.ts",
+    "simulator/examine-products.ts",
+    "tests/examination.test.ts",
+    "tests/approval-crash.ts"
+  ]
+}

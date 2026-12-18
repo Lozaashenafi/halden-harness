@@ -1,3 +1,4 @@
+import { ReleaseGate, type ExaminationConfig } from "../examination/gate.js";
 import { Artifacts } from "../implementation/builder.js";
 import type { LocalProfile } from "../verification/local-verifier.js";
 import type { Options } from "../discovery/engine.js";
@@ -23,6 +24,7 @@ const binding = z.object({
   product: z.string().min(1),
   expires: z.number().finite(),
   secretHash: z.string().optional(),
+  examinationRequired: z.literal(true).optional(),
 });
 type Binding = z.infer<typeof binding>;
 const manifest = z.object({
@@ -40,7 +42,14 @@ export function createProductionRuntime({
   now = Date.now,
   discovery,
   local,
-}: { storageDir?: string; now?: () => number; local?: LocalProfile; discovery?: Options } = {}) {
+  examination,
+}: {
+  storageDir?: string;
+  now?: () => number;
+  local?: LocalProfile;
+  discovery?: Options;
+  examination?: ExaminationConfig;
+} = {}) {
   const root = path.join(storageDir, "runtime-v1");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const file = path.join(root, "runs.json");
@@ -97,12 +106,23 @@ export function createProductionRuntime({
     });
     let generic: ReturnType<typeof createGeneric> | undefined;
     function createGeneric() {
+      if (b.examinationRequired && !examination) throw Error("Examiner configuration required");
       const original = orders.originalOrder(b.product);
       if (!original || !local || original.client_name.trim() === "Halden Trail")
         throw Error("Local implementation unavailable");
       const artifacts = new Artifacts(dir, original, local);
-      const engine = artifacts.engine(() => active()?.orders === orders && !cancel.signal.aborted);
-      return { artifacts, engine };
+      const valid = () => active()?.orders === orders && !cancel.signal.aborted;
+      const gate = examination && new ReleaseGate(artifacts, examination, valid, now, b.expires);
+      const engine = artifacts.engine(
+        valid,
+        gate
+          ? (version, eligibility) => {
+              if (gate.readEligible(version).fingerprint !== eligibility)
+                throw Error("Unexamined activation");
+            }
+          : undefined,
+      );
+      return { artifacts, engine, gate };
     }
     const implementation = () => (generic ??= createGeneric());
     const deliveries = new DeliveryManager({
@@ -141,6 +161,7 @@ export function createProductionRuntime({
         run: o.run_id,
         product,
         expires,
+        examinationRequired: examination ? (true as const) : undefined,
         secretHash: o.world.webhook_secret ? hash(o.world.webhook_secret) : undefined,
       };
       const next = open(b);
@@ -247,8 +268,29 @@ export function createProductionRuntime({
       submitOrder,
       getOrderStatus: (id: string) => active()?.orders.getOrderStatus(id),
     },
+    examineLocal(version: string) {
+      const ctx = active();
+      const gate = ctx?.implementation().gate;
+      if (!gate) throw Error("Local examination unavailable");
+      return track(gate.examine(version));
+    },
+    qualifyLocal(version: string) {
+      const gate = active()?.implementation().gate;
+      if (!gate) throw Error("Local examination unavailable");
+      return gate.qualify(version);
+    },
+    activateExaminedLocal(version: string, expected: string | null) {
+      const ctx = active();
+      if (!ctx) throw Error("No local run");
+      const { artifacts, gate } = ctx.implementation();
+      if (!gate) throw Error("Local examination unavailable");
+      const receipt = gate.readEligible(version);
+      artifacts.activate(version, expected, receipt.fingerprint);
+    },
     activateLocal(version: string, expected: string | null) {
       const ctx = active();
+      if (examination || ctx?.b.examinationRequired)
+        throw Error("Development activation disabled for examined runtime");
       if (!ctx || !local) throw Error("No local run");
       ctx.implementation().artifacts.activate(version, expected);
     },

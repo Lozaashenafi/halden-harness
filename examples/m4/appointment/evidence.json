@@ -1,0 +1,36 @@
+[
+  {
+    "runId": "calendar-run",
+    "productId": "calendar",
+    "orderId": "calendar",
+    "personaId": "reception-62",
+    "question": "When may reception book a slot?",
+    "requirement": "Booking",
+    "reason": "Confirm Booking with its owner",
+    "priority": "normal",
+    "id": "1979096f21623d7dbf05811a1f39ddc7a060b01b95229fe70bd37b5ecf9e3bda#1",
+    "sequence": 1,
+    "role": "Reception coordinator",
+    "time": "2026-12-18T08:37:43.052Z",
+    "model": "scripted-fixture",
+    "outcome": "answered",
+    "answer": "Book an available slot strictly after virtual now."
+  },
+  {
+    "runId": "calendar-run",
+    "productId": "calendar",
+    "orderId": "calendar",
+    "personaId": "records-47",
+    "question": "Who may cancel a booked session?",
+    "requirement": "Cancellation",
+    "reason": "Confirm Cancellation with its owner",
+    "priority": "normal",
+    "id": "1979096f21623d7dbf05811a1f39ddc7a060b01b95229fe70bd37b5ecf9e3bda#2",
+    "sequence": 2,
+    "role": "Records custodian",
+    "time": "2026-12-18T08:37:43.066Z",
+    "model": "scripted-fixture",
+    "outcome": "answered",
+    "answer": "Cancel only an existing future appointment for its recorded customer and appointment ID."
+  }
+]

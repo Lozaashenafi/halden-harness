@@ -1,0 +1,26 @@
+{
+  "value": {
+    "schema": 1,
+    "status": "locally_release_eligible",
+    "artifact": {
+      "run": "plant-run",
+      "product": "desk",
+      "version": "1.0.0",
+      "mold": "d4f0c46c201da03e883ff874aa9509632f0a2267b8cc9cbdd4fd70ecdb13b106",
+      "executable": "0e8c58253ab0d1cce2c7b9b1f0f7ab0ea4e9bb2f1a326abbf5db43da567f6911",
+      "manifest": "c9124cfa45d21148ad8a3587f7ba18c5a417e2dac62982f7eb2ed869e3a52c16",
+      "policy": "67a27b1759402a8e8052a3cd029a364be91cefd2b93cbf338ea53311370df94c",
+      "runtime": "6ed3d5b4c7711387920a8637a6af7ae6e1d1d29e8ba75a7e3ca25162764a72a0"
+    },
+    "suite": {
+      "id": "maintenance",
+      "version": "local-v1",
+      "fingerprint": "93ff2662af6bbb5f5088cf408918bb22f67f4a340d391704ec50fcbb75299a2a"
+    },
+    "reportFingerprint": "09787f21992ff287e896a111ddacd5084659d4028ab99bd2a5ecc1a09ce17467",
+    "outcome": "passed",
+    "created": "2026-12-18T08:37:42.159Z",
+    "expires": "2099-01-01T00:00:00.000Z"
+  },
+  "fingerprint": "7393e06587ba5518e6e6b92ea5ea1fe3d4e06f1caadcbd41c08b9447f46e4d21"
+}

@@ -1,6 +1,48 @@
-# Verified Delivery Harness — Milestone 3
+# Verified Delivery Harness — Milestone 4
 
-The shared order workflow builds and runs **local executable candidates** for supported contracts. An accepted mold records requirements. Only a validated and locally tested plan can be activated. There is no generic live release or independent examination in M3.
+M4 adds a local synthetic behavioral examination and a release gate for executable candidates. A candidate must pass development verification and a separate holdout before it can become locally release eligible. The existing shared runtime still delivers to the activated implementation. This milestone provides local evidence and leaves the external release contract outside the gate.
+
+## Run the local examination
+
+```sh
+node_modules/.bin/tsc -p tsconfig.m4.json
+node --import tsx --test tests/examination.test.ts
+node --import tsx simulator/examine-products.ts
+```
+
+Use installed dependencies and a development environment with loopback access. The demo builds fictional maintenance, library and appointment candidates with a scripted provider. It examines each, qualifies and activates passing candidates, then shows a failed revision leaving its parent active. It exports reports, eligibility and evidence to a temporary directory. Pass a new directory as the first argument to select an export location. Read the checked-in samples under [examples/m4](examples/m4).
+
+## Examination and local release
+
+```text
+Mold → plan → development verified candidate
+                         ↓
+                 frozen fingerprints
+                         ↓
+  host-supplied holdout → isolated shared interpreter → report
+                         ↓
+       passing score and mandatory checks → local eligibility
+                         ↓
+         expected-parent check → explicit local activation
+```
+
+The host injects the examination configuration separately from discovery and local development cases. The planner receives its existing mold and verified contracts. It has neither a holdout API nor file tools. The examiner reads the published candidate, fingerprints the mold, plan, manifest, capability policy and runtime source files, and fingerprints its own suite version, cases and service responses. It checks identity again after running the cases. The same application interpreter executes each case in a separate temporary state store with independently declared service responses. There is no connection to the candidate's services or active state. Restart actions reopen that temporary store while the fictional service retains its receipts. The fixture source is available to repository reviewers. An external deployment would need a private examiner service or equivalent access separation.
+
+Strict cases support initial state, virtual deliveries, same-ID and aliased deliveries, bounded callback and recovery actions, one-shot malformed, offline and lost responses, and restart. The oracle compares exact service order and arguments, distinguishes original service effects from idempotent replay, and checks callback outcomes, persistent state, forbidden actions and version attribution. Cases and responses are limited to 256 KiB per suite, 48 cases, 24 actions and 32 service dispatches per case, with a 15-second examination deadline. The synthetic appointment app uses future slots, records owner and appointment, and enforces conflict and cancellation rules through its trusted capability policy and fictional service.
+
+Scores are integer percentages from weighted passing cases. The report separates functional, safety, authorization, state, recovery and regression scores. An untested category has a null score. The gate requires 100% rule coverage by passing cases, at least 90% weighted points, and every mandatory case to pass. Any safety or authorization case failure, forbidden operation or protected dispatch without an approved callback blocks qualification. Rule coverage counts the examiner's declared rule mapping and is only as complete as its case design. These are local synthetic scores, with no Sim Hours score claimed.
+
+The private examination directory under the product stores a write-once report and eligibility record per version. Each eligibility record binds run, product, artifact, executable and policy fingerprints, runtime, suite version, report hash, outcome and expiration. Hosts use `examineLocal(version)`, `qualifyLocal(version)` and `activateExaminedLocal(version, expectedParent)`. The activation history retains the receipt fingerprint. Deliveries and pending callbacks load the pinned version with its receipt. Runs opened with an examination gate require it on restart. The separate M3 development activation path is available when creating a development run. No HTTP or relay tool exposes activation. Historical implementation manifests are preserved. A stale candidate cannot replace its parent.
+
+## Safety, budget and scope
+
+An event alias must preserve the virtual timestamp and payload. A new delivery can escalate an existing routine incident on the same asset to hazardous. It may lock and notify, then leaves a durable hold requiring reconciliation. Earlier approval or uncertain work cannot clear the new hazard. Reusing an existing request ID with different content remains a conflict. A signed approval callback can be redelivered under its original webhook ID and continue an unfinished job with the same idempotency key.
+
+Examination is deterministic and makes zero model calls. Discovery and planning keep the shared persistent run budget and 60-question limit. Examination-driven repair is explicitly blocked in M4. The current store binds one immutable implementation to each mold version and the configured host does not supply a reserved fresh suite. No repair dispatch, budget charge, or reuse of failed holdouts occurs. Revisions after the first promoted change remain restricted by M3 lineage.
+
+A future trusted publisher can consume the eligibility record after rechecking its identity, report, expiration and active run. Remote repository creation, commits, pushes and deployment require separate integration and authorization. Generated applications receive no publishing privileges. Verification is local to fictional services and scripted proposals. The tests do not establish real-model generalization, external examiner certification or production service compatibility.
+
+## M3 development runtime
 
 ## Run the executable demo
 

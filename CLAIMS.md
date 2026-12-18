@@ -1,3 +1,79 @@
+# Milestone 4 — local examination and release eligibility
+
+Started on clean `main` at `6267652` in `halden-harness`. Origin was `https://github.com/Lozaashenafi/halden-harness.git`. The baseline came from the actual checkout, including M3 final hardening. The assignment documents define private examiner checks, evidence and release expectations. Their official Sim Hours rubric depends on external run evidence. M4 uses a separate deterministic local scoring contract.
+
+## Commands and observed results
+
+| Command | Starting tree | Final tree |
+| --- | --- | --- |
+| npm run build | Passed, exit 0 | Passed, exit 0 |
+| npm run build -- --noEmit | Passed, exit 0 | Passed, exit 0 |
+| node_modules/.bin/tsc -p tsconfig.m3.json | Passed, exit 0 | Passed, exit 0 |
+| node_modules/.bin/tsc -p tsconfig.m4.json | New | Passed, exit 0 |
+| npm test | 132/132, exit 0 | 141/141, exit 0 |
+| npm run relay:test | 18/18, exit 0 | 18/18, exit 0 |
+| npm run test:simulation | 9/9 scenarios, 83/83 checks, exit 0 | 9/9 scenarios, 83/83 checks, exit 0 |
+| node --import tsx --test tests/discovery.test.ts | 23/23, exit 0 | 23/23, exit 0 |
+| node --import tsx --test tests/implementation.test.ts | 32/32, exit 0 | 32/32, exit 0 |
+| node --import tsx --test tests/examination.test.ts | New | 9/9, exit 0 |
+| node --import tsx simulator/build-and-run.ts | Not required at baseline | Four M3 builds, exit 0 |
+| node --import tsx simulator/examine-products.ts | New | Three passes and one blocked revision, exit 0 |
+| node --import tsx simulator/examine-products.ts examples/m4 | New | Sanitized examples, exit 0 |
+| git diff --check | Clean, exit 0 | Clean, exit 0 |
+
+The main suite includes the standalone suites. No existing test files, assertions or cases changed. The M4 type check includes the new tests and simulator, with their fixture imports. Intermediate adversarial verification revealed a planted flow with too-low priority to run. The test now verifies that the intended defective path runs and that the corresponding unmodified candidate passes the same oracle.
+
+## Files and evidence
+
+| File | Scope |
+| --- | --- |
+| src/examination/schema.ts | Strict bounded case, action, identity and result schemas |
+| src/examination/oracle.ts | Isolated shared interpreter, independent service observations and expected outcome assertions |
+| src/examination/gate.ts | Input freezing, scoring, immutable reports and separate time-bound eligibility, explicit repair block |
+| src/core/production-runtime.ts | Host-only examination, qualification and promotion. Durable gate requirement and eligibility checks on delivery and continuation |
+| src/implementation/builder.ts | Manifest identity and eligibility fingerprint in activation history |
+| src/implementation/schema.ts, src/execution/engine.ts | Generic virtual context for trusted guards, timestamp-aware event replay, monotonic incident escalation and existing holds |
+| simulator/maintenance.ts, simulator/appointment.ts | Shared loopback persona adapter and independent appointment service fixture |
+| simulator/holdouts.ts | Separately authored hidden-from-planner cases and fictional service replies |
+| simulator/examine-products.ts | Successful candidates, failed revision and sanitized exports |
+| tests/examination.test.ts, tsconfig.m4.json | Nine tests and TypeScript coverage |
+| examples/m4/, README.md, CLAIMS.md | Reproducible fictional evidence and operation notes |
+
+The demonstration examined maintenance (7 cases), library (2 cases) and appointment scheduling (2 cases), each at 100/100. All three obtained local eligibility and were promoted through the host operation. The defective maintenance revision suppressed routine dispatch for asset names containing a hyphen. It passed M3 development cases and scored 57/100 on the separate suite, including a mandatory safety failure. It never received eligibility and version 1.0.0 remained active. A separate test verified successful seven-day revision qualification and promotion.
+
+Planted defects rejected by static validation included omission of a mandatory rule, dispatch before approval, wrong tool, wrong bound tool arguments and a missing schedule check. Validated semantic defects caught by the oracle included wrong interval, reversed condition, repeated dispatch, extra persisted state and success without service confirmation. The oracle also rejected a wrong argument under a fixture contract that permitted that argument to vary, and a forbidden extra call.
+
+## Acceptance map
+
+E numbers refer to test titles in tests/examination.test.ts. H refers to M3 hardening tests. Every status is local.
+
+| IDs | Evidence or boundary |
+| --- | --- |
+| 1, 21 | E1 requires separate report and eligibility, then guarded activation |
+| 2, 3 | E1 checks planner inputs and isolated observable effects. E5 compares altered and sound plans |
+| 4, 5, 6 | E1 correct cases, E2 failed safety revision, E5 planted defects |
+| 7, 8, 9, 10 | E5 exact arguments, forbidden service, duplicate dispatch and time checks. E1 holdout timestamp and replay cases |
+| 11, 12 | E1 and E2 compare persisted execution state before and after examination, including an already active candidate |
+| 13, 14 | E1 reopens reports and eligibility. E4 rejects corrupt report |
+| 15, 16 | E4 rejects changed plan, runtime binding and trusted authorization policy |
+| 17, 18, 19 | E4 rejects recomputed reports with foreign run, product or version binding |
+| 20 | E2 records failing revision and keeps the working parent |
+| 22 | E4 expires report and run |
+| 23, 25 | E2 verifies repeated repair requests fail closed, leave prior evidence intact and dispatch no model call |
+| 24, 26 | Unsupported. No repair generation, budget reservation or fresh-suite validation path |
+| 27 | E1 appointment discovery, holdout, activation, booking and cancellation |
+| 28 | E1 and E3, existing M3 suite and executable demo |
+| 29 | Existing production and simulation regressions |
+| 30 | E1 checks absence of production release calls and release metadata |
+
+Additional M3 review coverage includes E6 signed callback redelivery with the original webhook ID after an uncertain mutation and H02 process crash checkpoints. E4 tests guard changes before first activation plus missing, expired, modified and mismatched reports. The maintenance holdouts cover monotonic incident escalation, a conflicting event timestamp, and approval recovery denied by a durable safety hold. E7 proves the gate cannot be dropped from a configured run by restarting without its examiner.
+
+## Limits
+
+The local suite is independent of planner inputs and development expectations. It is visible to repository maintainers. External private storage, real model behavior, distributed concurrency, hostile local disk writers, real service idempotency or approvals, and official examination are unverified. Fingerprints detect changes under a trusted host and storage boundary. They do not attest to runtime closure state or every transitive dependency. Subject holds require reconciliation and cannot preempt a service call already on the wire. Repair is blocked because M3 implementation versions share mold IDs and there is no reserved unseen suite. Existing sequential revision restrictions remain. Files contain fictional examination data only. No external model requests, real Factory tools, deployments, releases, remote repository work, commits or pushes were performed.
+
+---
+
 # M3 final hardening — local validation
 
 Started from a clean main checkout at 7fef7b2. This section supersedes the earlier M3 counts and callback coverage below. No M4 work, independent examination, real service calls, live release, dependency additions, commits or pushes.

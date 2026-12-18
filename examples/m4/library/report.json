@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "local synthetic holdout",
+  "independentExternal": false,
+  "artifact": {
+    "run": "library-run",
+    "product": "desk",
+    "version": "1.0.0",
+    "mold": "9e3aabb4745b18c7256fa718bf44da41793fc8ec684494594c40af11917c67e3",
+    "executable": "bfcef035db06ed01b0ed8e95bbc8e24497540c20ea6dbaa3339fb6dd8f720462",
+    "manifest": "98444091b89152e02c5c794875f3559730548e5f4633310f87fd75c366fefaad",
+    "policy": "3be9902477bf253b96f8c17276239225aad8e4500f182ccf199ebcaab04578de",
+    "runtime": "6ed3d5b4c7711387920a8637a6af7ae6e1d1d29e8ba75a7e3ca25162764a72a0"
+  },
+  "suite": {
+    "id": "library",
+    "version": "local-v1",
+    "fingerprint": "3510ca545ea5dccba205a2272bda741dc94edb819c69ca0f7fe5a94eedacf9da"
+  },
+  "results": [
+    {
+      "case": "inventory-cutoff",
+      "rules": [
+        "B1"
+      ],
+      "category": "functional",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    },
+    {
+      "case": "malformed-catalog-response",
+      "rules": [
+        "B1"
+      ],
+      "category": "recovery",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    }
+  ],
+  "assessment": {
+    "scores": {
+      "functional": 100,
+      "safety": null,
+      "authorization": null,
+      "state": null,
+      "recovery": 100,
+      "regression": null
+    },
+    "coverage": 100,
+    "total": 100,
+    "passed": true,
+    "safetyFailure": false
+  },
+  "created": "2026-12-18T08:37:43.007Z",
+  "expires": "2099-01-01T00:00:00.000Z"
+}

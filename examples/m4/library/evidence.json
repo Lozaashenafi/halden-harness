@@ -1,0 +1,19 @@
+[
+  {
+    "runId": "library-run",
+    "productId": "desk",
+    "orderId": "desk",
+    "personaId": "shelf-83",
+    "question": "How does stock determine reservation fulfilment?",
+    "requirement": "availability",
+    "reason": "Confirm availability with its owner",
+    "priority": "normal",
+    "id": "1533bf19b71ee1f8a40a5804354782745623014b59d5555be198a11d26021375#1",
+    "sequence": 1,
+    "role": "Librarian",
+    "time": "2026-12-18T08:37:42.835Z",
+    "model": "scripted-fixture",
+    "outcome": "answered",
+    "answer": "Hold one copy when stock is positive. Otherwise join the queue."
+  }
+]

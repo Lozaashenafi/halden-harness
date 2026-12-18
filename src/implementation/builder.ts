@@ -108,12 +108,19 @@ export class Artifacts {
     )
       throw Error("Artifact mismatch");
     if (m.parent) this.load(m.parent);
-    return { m, plan: a, fingerprint: digest(meta) };
+    return { m, plan: a, fingerprint: digest(meta), manifest: meta };
   }
   history() {
     const entries = fs.existsSync(this.pointer)
       ? z
-          .array(z.strictObject({ version, fingerprint: z.string(), time: z.iso.datetime() }))
+          .array(
+            z.strictObject({
+              version,
+              fingerprint: z.string(),
+              time: z.iso.datetime(),
+              eligibility: z.string().length(64).optional(),
+            }),
+          )
           .parse(JSON.parse(fs.readFileSync(this.pointer, "utf8")))
       : [];
     let parent: string | null = null;
@@ -128,17 +135,22 @@ export class Artifacts {
   active() {
     return this.history().at(-1)?.version ?? null;
   }
-  activate(v: string, expected: string | null) {
+  activate(v: string, expected: string | null, eligibility?: string) {
     const history = this.history(),
       code = this.load(v);
     if ((history.at(-1)?.version ?? null) !== expected || expected !== code.m.parent)
       throw Error("Stale activation");
+    if (history.at(-1)?.eligibility && !eligibility)
+      throw Error("Examined activation requires eligibility");
     write(this.pointer, [
       ...history,
-      { version: v, fingerprint: code.fingerprint, time: new Date().toISOString() },
+      { version: v, fingerprint: code.fingerprint, time: new Date().toISOString(), eligibility },
     ]);
   }
-  engine(valid: () => boolean) {
+  engine(
+    valid: () => boolean,
+    verifyActivation?: (version: string, eligibility: string | undefined) => void,
+  ) {
     const client = new WorldClient(this.order.world.mcp_url, this.order.world.app_token);
     const policy = this.profile.policy;
     const guard = policy.guard;
@@ -149,6 +161,9 @@ export class Artifacts {
       (v) => {
         const record = this.history().find((r) => r.version === v);
         if (!record) throw Error("Version never activated");
+        if (record.eligibility && !verifyActivation)
+          throw Error("Examined version requires its release gate");
+        verifyActivation?.(v, record.eligibility);
         return this.load(v);
       },
       (tool, args) => client.call(tool, args, { attempts: 1, timeoutMs: 3000 }),

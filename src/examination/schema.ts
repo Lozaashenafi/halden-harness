@@ -1,0 +1,127 @@
+import { z } from "zod";
+import { deliverInputSchema } from "../contract/tools.js";
+import { key } from "../implementation/schema.js";
+
+export const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+export const versionSchema = z.string().regex(/^[1-9]\d*\.0\.0$/);
+const text = z.string().min(1).max(500);
+const values = z.record(key, z.union([z.string().max(500), z.boolean(), z.number().int().safe()]));
+export const callback = z.strictObject({
+  run: text,
+  product: text,
+  version: versionSchema,
+  delivery: text,
+  subject: text,
+  action: key,
+  approval_id: text,
+  by: text,
+  decision: z.enum(["approved", "rejected"]),
+});
+const outcome = z.strictObject({
+  status: z.enum(["handled", "rejected", "deferred"]),
+  summary: text.optional(),
+  bound: z.boolean().default(true),
+});
+const action = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("deliver"), input: deliverInputSchema, expect: outcome }),
+  z.strictObject({
+    type: z.literal("approval"),
+    input: callback,
+    expect: z.enum(["processed", "duplicate", "denied", "unfinished"]),
+  }),
+  z.strictObject({
+    type: z.literal("resume"),
+    request: text,
+    expect: z.enum(["handled", "rejected", "deferred", "denied"]),
+  }),
+  z.strictObject({ type: z.literal("restart") }),
+  z.strictObject({
+    type: z.literal("fault"),
+    tool: key,
+    mode: z.enum(["invalid", "lost", "offline"]),
+  }),
+]);
+export const categories = z.enum([
+  "functional",
+  "safety",
+  "authorization",
+  "state",
+  "recovery",
+  "regression",
+]);
+export const examinationCase = z.strictObject({
+  id: key,
+  rules: z.array(key).min(1).max(20),
+  category: categories,
+  severity: z.enum(["mandatory", "advisory"]),
+  weight: z.number().int().min(1).max(100),
+  initial: z
+    .array(z.strictObject({ subject: text, values }))
+    .max(16)
+    .default([]),
+  actions: z.array(action).min(1).max(24),
+  calls: z
+    .array(z.strictObject({ tool: key, args: values, replay: z.boolean().default(false) }))
+    .max(32),
+  forbidden: z.array(key).max(16).default([]),
+  state: z
+    .array(
+      z.strictObject({
+        subject: text,
+        values,
+        absent: z.array(key).max(16).optional(),
+        held: z.boolean().optional(),
+      }),
+    )
+    .max(16)
+    .default([]),
+  jobs: z
+    .array(
+      z.strictObject({
+        request: text,
+        status: z.enum(["running", "waiting", "uncertain", "handled", "rejected"]),
+      }),
+    )
+    .max(16)
+    .default([]),
+});
+export const suiteSchema = z
+  .strictObject({
+    id: key,
+    version: key,
+    cases: z.array(examinationCase).min(1).max(48),
+  })
+  .refine((s) => new Set(s.cases.map((c) => c.id)).size === s.cases.length);
+export type Suite = z.input<typeof suiteSchema>;
+export type Case = z.output<typeof examinationCase>;
+export const identity = z.strictObject({
+  run: text,
+  product: text,
+  version: versionSchema,
+  mold: digestSchema,
+  executable: digestSchema,
+  manifest: digestSchema,
+  policy: digestSchema,
+  runtime: digestSchema,
+});
+export const resultSchema = z.strictObject({
+  case: key,
+  rules: z.array(key),
+  category: categories,
+  severity: z.enum(["mandatory", "advisory"]),
+  weight: z.number().int().min(1).max(100),
+  failures: z.array(
+    z.enum([
+      "response",
+      "version",
+      "calls",
+      "arguments",
+      "forbidden",
+      "approval",
+      "idempotency",
+      "state",
+      "recovery",
+      "limit",
+    ]),
+  ),
+});

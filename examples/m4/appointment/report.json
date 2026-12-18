@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "local synthetic holdout",
+  "independentExternal": false,
+  "artifact": {
+    "run": "calendar-run",
+    "product": "calendar",
+    "version": "1.0.0",
+    "mold": "617792c864675edb40004fb120134363d1f304d613dd11be99d096f1ffe2f3f9",
+    "executable": "b3176b93228c794761cd984759a456241dd4d696b83ec94bf5df66d4299362f2",
+    "manifest": "f824d27947b58b4ef2e29154bf0320559dd081f0979878ecc4ae0b8067a31536",
+    "policy": "220d34bcb13c90c3136d01dfa1a6b9d1fc7c07bc3c4d935ee92196dbfda07085",
+    "runtime": "6ed3d5b4c7711387920a8637a6af7ae6e1d1d29e8ba75a7e3ca25162764a72a0"
+  },
+  "suite": {
+    "id": "appointment",
+    "version": "local-v1",
+    "fingerprint": "bfaab40fe8d049f82463a1861705c542b95b1440339b2663113b73408ece1b0e"
+  },
+  "results": [
+    {
+      "case": "appointment-owner-conflict",
+      "rules": [
+        "A1",
+        "A2"
+      ],
+      "category": "authorization",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    },
+    {
+      "case": "slot-time-boundary",
+      "rules": [
+        "A1"
+      ],
+      "category": "functional",
+      "severity": "mandatory",
+      "weight": 10,
+      "failures": []
+    }
+  ],
+  "assessment": {
+    "scores": {
+      "functional": 100,
+      "safety": null,
+      "authorization": 100,
+      "state": null,
+      "recovery": null,
+      "regression": null
+    },
+    "coverage": 100,
+    "total": 100,
+    "passed": true,
+    "safetyFailure": false
+  },
+  "created": "2026-12-18T08:37:43.257Z",
+  "expires": "2099-01-01T00:00:00.000Z"
+}

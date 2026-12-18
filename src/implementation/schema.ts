@@ -107,6 +107,7 @@ export type Policy = {
     input: Record<string, unknown>,
     approved: boolean,
     locked: boolean,
+    context: { at: number; state: Readonly<Record<string, unknown>> },
   ) => boolean;
 };
 export function authorize(m: Mold, policy: Policy, name: string) {

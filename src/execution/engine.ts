@@ -182,20 +182,32 @@ export class Engine {
         )?.payload;
         const payload = check(schema, d.payload);
         const subject = String(payload[this.policy.subject[d.kind]!]);
-        const event = hash(JSON.stringify([d.kind, payload[this.policy.event[d.kind]!]]));
+        const safety = this.policy.safety;
+        const hazard = safety?.kind === d.kind && payload[safety.flag] === true;
+        const eventId = payload[this.policy.event[d.kind]!];
+        const originalEvent = hash(JSON.stringify([d.kind, eventId]));
+        const originalJob = this.db.jobs[this.db.events[originalEvent] ?? ""];
+        // A new delivery may monotonically escalate a known incident on the same asset.
+        const escalation = !!(
+          hazard &&
+          originalJob?.subject === subject &&
+          originalJob.input[safety!.flag] === false &&
+          equal({ ...originalJob.input, [safety!.flag]: true }, payload)
+        );
+        const event = escalation
+          ? hash(JSON.stringify([d.kind, eventId, "hazard escalation"]))
+          : originalEvent;
         const prior = this.db.events[event];
         if (prior) {
           const existing = this.db.jobs[prior]!;
-          if (existing.subject !== subject || !equal(existing.input, payload))
+          if (existing.subject !== subject || existing.at !== at || !equal(existing.input, payload))
             throw Error("Conflicting event");
-          const result = this.db.jobs[prior]!.first ?? this.outcome(this.db.jobs[prior]!);
+          const result = existing.first ?? this.outcome(existing);
           this.db.replays[id] = result;
           this.save();
           return result;
         }
         const state = (this.db.subjects[hash(subject)] ??= {});
-        const safety = this.policy.safety;
-        const hazard = safety?.kind === d.kind && payload[safety.flag] === true;
         const busy =
           !!this.db.holds[hash(subject)] ||
           Object.values(this.db.jobs).some(
@@ -204,7 +216,7 @@ export class Engine {
         const stale = typeof state.last === "number" && at < state.last;
         if ((busy || stale) && !hazard) throw Error("Subject locked or stale");
         // Never transfer clearance or replay another job's mutation for a new hazard.
-        const safetyOnly = hazard && (busy || stale);
+        const safetyOnly = hazard && (busy || stale || escalation);
         const rank = (f: Plan["flows"][number]) =>
           Math.min(...f.steps.map((s) => m.rules.find((r) => r.id === s.rule)!.priority));
         const flow = plan.flows
@@ -339,7 +351,10 @@ export class Engine {
           if (
             (c.protectedBy && !approved) ||
             (this.policy.guard &&
-              !this.policy.guard(s.tool, j.input, approved, state.locked === true))
+              !this.policy.guard(s.tool, j.input, approved, state.locked === true, {
+                at: j.at,
+                state,
+              }))
           )
             throw Error("Forbidden");
           const stable = hash(
