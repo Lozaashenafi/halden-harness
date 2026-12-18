@@ -1,3 +1,73 @@
+# Milestone 6 — Anthropic provider, Gemini MCP client and controlled real publishing
+
+Started on clean `main` at `b221a79` in `halden-harness`, with origin `https://github.com/Lozaashenafi/halden-harness.git`. M5 baseline was reproduced before changes: build, M3/M4/M5 type checks, 160 main tests, 23 discovery, 32 implementation, 14 examination, 5 packaging, 9 publishing, 18 relay and 9 simulation scenarios with 83 checks all passed. The M5 source was preserved; publication checks, signed authorization, package fingerprints, secret scanning, journal, idempotency and recovery remain.
+
+## What was added
+
+- `src/models/anthropic.ts`: Anthropic Messages API provider (`POST /v1/messages`, `x-api-key`, `anthropic-version: 2023-06-01`) with configurable model, bounded output tokens, structured JSON parsing, Zod-compatible output, timeout/cancellation via the existing `invoke` path, explicit API errors, provider usage recording and bounded input/response sizes.
+- `src/models/budget.ts` and `src/discovery/conversation-store.ts`: the persistent reservation ledger now supports an explicitly enabled local budget (`LOCAL_MODEL_ENABLED=true`, `LOCAL_MODEL_BUDGET_USD`, `MODEL_MAX_REQUEST_USD`) shared by discovery, planning and repair. Missing credentials, budgets or ceilings fail closed. Sandbox `SIMHOURS_*` settings cannot select personal Anthropic credentials. Local and sandbox ledger modes cannot mix.
+- `clients/gemini/`: separate external test client using Gemini function calling against the actual shared HTTP MCP runtime through a signed loopback adapter. Only the four documented contract tools are permitted. Signing secrets and fictional world credentials stay in the adapter and never enter prompts. Quota errors stop without paid fallback.
+- `src/publishing/real-github.ts` and small publisher/GitHub-client extensions: real GitHub transport disabled by default, owner/repository allowlist, authenticated account identity verification, scoped token or approved GitHub CLI credential support, and case-insensitive owner validation for `Lozaashenafi`. Credentials are never printed or stored in URLs/packages/logs.
+- `integration/{preflight,models,authorize,publish}.ts` and `tsconfig.m6.json`: separate safe commands and M6 type coverage.
+- `tests/m6.test.ts`: 18 automated tests using mocked Anthropic, Gemini and GitHub responses and real local MCP, Git and loopback fixtures.
+
+## Validation
+
+| Command | Baseline | Final | Exit |
+| --- | --- | --- | --- |
+| npm run build | Passed | Passed | 0 |
+| npm run build -- --noEmit | Passed | Passed | 0 |
+| tsc -p tsconfig.m3.json | Passed | Passed | 0 |
+| tsc -p tsconfig.m4.json | Passed | Passed | 0 |
+| tsc -p tsconfig.m5.json | Passed | Passed | 0 |
+| tsc -p tsconfig.m6.json | New | Passed | 0 |
+| npm test | 160/160 | 178/178 (160 existing + 18 M6) | 0 |
+| npm run relay:test | 18/18 | 18/18 | 0 |
+| npm run test:simulation | 9/9 scenarios, 83/83 checks | 9/9 scenarios, 83/83 checks | 0 |
+| node --import tsx --test tests/discovery.test.ts | 23/23 | 23/23 | 0 |
+| node --import tsx --test tests/implementation.test.ts | 32/32 | 32/32 | 0 |
+| node --import tsx --test tests/examination.test.ts | 14/14 | 14/14 | 0 |
+| node --import tsx --test tests/packaging.test.ts | 5/5 | 5/5 | 0 |
+| node --import tsx --test tests/publishing.test.ts | 9/9 | 9/9 | 0 |
+| node --import tsx --test tests/m6.test.ts | New | 18/18 | 0 |
+| npm run integration:preflight (default env) | New | ok, warnings only, no secrets printed | 0 |
+| npm run integration:models (flags disabled) | New | skipped, 0 external operations | 0 |
+| npm run integration:publish (flag disabled) | New | skipped, 0 external operations | 0 |
+| git diff --check | Clean | Clean | 0 |
+
+## Test matrix
+
+| Test | Requirement |
+| --- | --- |
+| M6-01–02 | Claude implements Provider; valid structured output accepted; invalid output/API errors rejected safely |
+| M6-03–04 | Timeout/cancellation; missing credentials fail closed |
+| M6-05 | Missing authoritative ceiling prevents dispatch; shared local budget includes discovery and planning |
+| M6-06–07 | Budget ledger includes Claude calls with provider usage; local budget exhaustion stops dispatch |
+| M6-08 | Sim Hours sandbox settings cannot select personal Claude credentials |
+| M6-09–11 | Gemini discovers/invokes permitted MCP tools; privileged operations and invalid arguments blocked; quota stops without paid fallback |
+| M6-12 | Model credentials never enter prompts or exported packages |
+| M6-13–15 | Real publishing disabled by default; wrong GitHub identity blocked; unauthorized repository destination rejected |
+| M6-16–17 | Missing/failed eligibility blocks all publication mutations; valid authorization binds exact package and preserves idempotency |
+| M6-18 | Real GitHub configuration requires explicit owner, repository, private visibility and credential |
+| Existing suites | M1–M5 regression behavior, recovery and idempotency remain functional |
+
+## Real versus simulated
+
+- Mocked only: Anthropic API responses, Gemini API responses, GitHub REST API responses and local bare Git remotes in automated tests.
+- Real local execution in tests: HTTP MCP runtime, signed loopback adapter, shared reservation ledger, package build/secret scan, Ed25519 authorization and durable publication journal against local fixtures.
+- Actual external operations performed during M6 implementation: none. No paid Claude or Gemini request was sent. No real GitHub repository was created, no remote commit was pushed and no real account identity was checked.
+- Remaining handover check: the first authorized operator run must confirm real Anthropic model quality on the fictional library contract, real Gemini free-tier quota behavior, and GitHub account/repository permission for the approved private destination. A failed real-model plan is a valid diagnostic and is not replaced by fixture data.
+
+## Known limitations and blockers
+
+- Unknown client domains still require trusted capability definitions, policies and fictional fixtures; unrestricted software generation is not supported.
+- Real Claude generation may produce an unsupported or incorrect plan; the harness rejects it and records the failure truthfully.
+- Gemini is an external test client only, not a release authority. Its actual model choice and quota depend on the operator's free-tier account.
+- Real GitHub publishing still needs operator-supplied Ed25519 keys, scoped credentials and explicit destination/package approval. Public visibility is blocked.
+- External certification, deployment, issue/registry evidence and official Sim Hours attempts remain outside scope.
+
+---
+
 # Milestone 5 — verified packaging and authorized publication
 
 Started from clean `main` at `d5da9c8` in `halden-harness`, with origin `https://github.com/Lozaashenafi/halden-harness.git`. The assignment's authoritative release contract expects actual release records and separate sandbox repository, registry and deployment evidence. The M5 publisher intentionally records only repository publication. It emits no Factory release calls. Both new stages use zero model calls.

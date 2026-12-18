@@ -38,7 +38,10 @@ export class Packager {
         world.inbound_secret,
         process.env.MODEL_API_KEY,
         process.env.SIMHOURS_MODEL_API_KEY,
+        process.env.ANTHROPIC_API_KEY,
+        process.env.GEMINI_API_KEY,
         process.env.GITHUB_TOKEN,
+        process.env.GH_TOKEN,
       ].filter((v): v is string => !!v),
     ];
   }

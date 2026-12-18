@@ -1,6 +1,15 @@
 import { z } from "zod";
 
 export type Request = { system: string; input: unknown; signal: AbortSignal; timeoutMs: number };
+export function requestTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MODEL_REQUEST_TIMEOUT_MS?.trim();
+  if (!raw) return 20000;
+  if (!/^\d+$/.test(raw)) throw new ModelFailure("configuration");
+  const ms = Number(raw);
+  if (!Number.isSafeInteger(ms) || ms < 1 || ms > 3600000)
+    throw new ModelFailure("configuration");
+  return ms;
+}
 export const metadata = z.object({
   requestId: z.string().optional(),
   inputTokens: z.number().int().nonnegative().optional(),

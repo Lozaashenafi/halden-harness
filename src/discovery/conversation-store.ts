@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { OrderInput } from "../types/order.js";
 import { metadata, ModelFailure } from "../models/provider.js";
+import { budgetSettings } from "../models/budget.js";
 
 export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export function write(file: string, data: unknown, immutable = false) {
@@ -28,6 +29,12 @@ export function sanitizer(order: OrderInput) {
     order.world.inbound_secret,
     process.env.MODEL_API_KEY,
     process.env.SIMHOURS_MODEL_API_KEY,
+    process.env.ANTHROPIC_API_KEY,
+    process.env.GEMINI_API_KEY,
+    process.env["GITHUB" + "_TOKEN"],
+    process.env.GH_TOKEN,
+    process.env.PUBLISH_PRIVATE_KEY,
+    process.env.PUBLISH_PRIVATE_KEY_FILE,
     process.env.REGISTRATION_SECRET,
     process.env.SIMHOURS_RELAY_KEY,
     ...values(order.model_gateway),
@@ -37,7 +44,7 @@ export function sanitizer(order: OrderInput) {
       for (const s of secrets) v = (v as string).replaceAll(s, "[redacted]");
       return (v as string)
         .replace(
-          /(?:bearer\s+|(?:api[_ -]?key|password|secret|token)\s*[:=]\s*|\bsk-|\bwhsec_)[^\s,"]+/gi,
+          /(?:bearer\s+|(?:api[_ -]?key|password|secret|token)\s*[:=]\s*|\bsk-|\bwhsec_|\bAIza|\bgh[pousr]_)[^\s,"]+/gi,
           "[redacted]",
         )
         .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
@@ -183,30 +190,28 @@ export class ConversationStore {
     stage: "planning" | "discovery" = "discovery",
     metered = false,
   ) {
-    if (
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > 124 ||
-      (metered && process.env.SIMHOURS_BUDGET_USD === undefined)
-    )
+    const settings = budgetSettings(process.env);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 124 || (metered && !settings))
       throw new ModelFailure("budget");
     const count = this.data.calls.filter((c) => c.stage === "planning").length;
     if (this.data.calls.length >= Math.min(limit, 124) || (stage === "planning" && count >= 2))
       throw new ModelFailure("budget");
     const file = this.ledger();
-    const old = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : "0";
-    if (old?.blocked || (fs.existsSync(file) && process.env.SIMHOURS_BUDGET_USD === undefined))
-      throw new ModelFailure("budget");
-    if (process.env.SIMHOURS_BUDGET_USD !== undefined) {
+    const exists = fs.existsSync(file);
+    const old = exists ? JSON.parse(fs.readFileSync(file, "utf8")) : "0";
+    if (old?.blocked || (exists && !settings)) throw new ModelFailure("budget");
+    if (settings) {
       const current =
         typeof old === "object"
           ? z
               .strictObject({
                 reserved: z.string().regex(/^\d+$/),
                 budget: z.string().regex(/^\d+$/),
+                mode: z.enum(["sandbox", "local"]).optional(),
               })
               .parse(old)
           : undefined;
+      if (current?.mode && current.mode !== settings.kind) throw new ModelFailure("budget");
       const used =
         typeof old === "number"
           ? micros(String(old))
@@ -216,20 +221,21 @@ export class ConversationStore {
                 .regex(/^\d+$/)
                 .parse(current?.reserved ?? old),
             );
-      const budget = micros(process.env.SIMHOURS_BUDGET_USD);
-      const cap = micros(process.env.MODEL_MAX_REQUEST_USD);
+      const budget = micros(settings.budget);
+      const cap = micros(settings.ceiling);
       if (!cap || used + cap > budget || (current && budget !== BigInt(current.budget)))
         throw new ModelFailure("budget");
-      write(file, { reserved: String(used + cap), budget: String(budget) });
+      write(file, {
+        reserved: String(used + cap),
+        budget: String(budget),
+        mode: settings.kind,
+      });
     }
     const entry = {
       model,
       stage,
       time: new Date().toISOString(),
-      ceiling:
-        process.env.SIMHOURS_BUDGET_USD === undefined
-          ? undefined
-          : process.env.MODEL_MAX_REQUEST_USD,
+      ceiling: settings?.ceiling,
     };
     this.data.calls.push(entry);
     this.save();

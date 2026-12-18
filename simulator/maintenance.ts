@@ -126,6 +126,7 @@ export async function plant(
   adapter?: {
     tools: { name: string; description: string; inputSchema: any; outputSchema: any }[];
     library: boolean;
+    port?: number;
     interview?: {
       people: { id: string; role: string }[];
       brief: string;
@@ -205,7 +206,7 @@ export async function plant(
       }),
     );
   });
-  server.listen(0, "127.0.0.1");
+  server.listen(adapter?.port ?? 0, "127.0.0.1");
   await once(server, "listening");
   const order: OrderInput = {
     run_id: "plant-run",

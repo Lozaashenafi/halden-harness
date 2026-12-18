@@ -63,7 +63,7 @@ export class GitClient {
     const canonical = "https://github.com/" + repo.owner.login + "/" + repo.name + ".git";
     if (
       repo.clone_url !== canonical ||
-      !/^https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_-]+\.git$/.test(canonical)
+      !/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[a-z0-9_-]+\.git$/.test(canonical)
     )
       throw Error("Untrusted Git destination");
     return this.register({

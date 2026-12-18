@@ -15,6 +15,7 @@ export const sources = [
   "discovery/conflicts.ts",
   "discovery/conversation-store.ts",
   "models/provider.ts",
+  "models/budget.ts",
   "standalone/application.ts",
   "standalone/server.ts",
   "standalone/main.ts",
@@ -39,7 +40,7 @@ export const assets = [
 export const manifestFile = "application/manifest.json";
 const patterns = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|whsec_[A-Za-z0-9+/=_-]{16,}|AKIA[A-Z0-9]{16})\b/,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|whsec_[A-Za-z0-9+/=_-]{16,}|AKIA[A-Z0-9]{16})\b/,
   /https?:\/\/[^\s/"']+:[^\s/"']+@/,
 ];
 export function scan(root: string, known: readonly string[], manifest = true, git = false) {

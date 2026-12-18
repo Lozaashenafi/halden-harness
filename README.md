@@ -1,6 +1,55 @@
-# Verified Delivery Harness — Milestone 5
+# Verified Delivery Harness — Milestone 6
 
-M5 exports a locally examined application as a standalone project and publishes it through a separately authorized GitHub workflow. The packaged project uses the same bounded interpreter and capability checks as the harness. The local demonstration uses mocked REST responses and real Git operations against local bare repositories.
+M6 adds a real Anthropic Claude provider, a separate Gemini external MCP test client and an explicitly authorized real GitHub publication path behind the existing M5 publisher. All M1–M5 behavior remains in place. Automated tests use mocked model and GitHub responses and local loopback services. No paid model call and no real GitHub mutation occurs by default.
+
+## M6 setup and safe operations
+
+### Claude API setup (internal model)
+
+1. Create an Anthropic API key in the Anthropic Console. Keep it in the local `.env` file only.
+2. Set `MODEL_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, `MODEL_ID` (a Claude model available to your account; no model ID is hardcoded) and `MODEL_MAX_OUTPUT_TOKENS` (1–16384).
+3. Provide `LOCAL_MODEL_BUDGET_USD=3.00`, `MODEL_MAX_REQUEST_USD` (for example `0.25`) and set `LOCAL_MODEL_ENABLED=true` only for an authorized local run.
+4. Do not set `SIMHOURS_BUDGET_USD` for personal Claude testing. Sim Hours sandbox settings select sandbox credentials and reject mixed Anthropic selection. Set `LOCAL_MODEL_ALLOW_HIGHER_BUDGET=true` only after a deliberate budget decision; the initial budget is $3.00.
+
+Every discovery, planning and repair request reserves the configured maximum request cost before dispatch in the shared persistent reservation ledger. The 60-question limit and planning call limit remain. The request stops when the configured budget is exhausted. Provider usage is recorded only when the provider supplies it. A missing budget, missing ceiling or missing credential fails closed. The provider returns errors for invalid output, timeouts, cancellation and transport failures; the existing bounded repair path remains. API keys are redacted from prompts, evidence, reports and packages.
+
+### Gemini API setup (external MCP test client)
+
+The client lives under `clients/gemini/`. Set `GEMINI_API_KEY`, `GEMINI_MODEL` (configure a model available to your free tier; no model is assumed), `GEMINI_MAX_REQUESTS` and `GEMINI_CLIENT_ENABLED=true` only to opt in. The client uses Gemini function calls against the shared HTTP MCP runtime through a local loopback adapter. The adapter signs each request only after verifying that the tool is one of the four documented contract tools (`describe`, `submit_order`, `order_status`, `deliver`). The client receives no Factory credentials, service credentials, Anthropic key, GitHub key, signing secret, holder expectations, filesystem or shell access. It cannot call host-only examination, packaging, activation or publishing operations. Gemini 429/quota errors stop the run; there is no paid fallback.
+
+### Real GitHub configuration
+
+Use the M5 publisher unchanged. Set `GITHUB_OWNER` (expected `Lozaashenafi`), `GITHUB_REPOSITORY` (proposed `harness-integration-test`), private `GITHUB_VISIBILITY`, `GITHUB_BRANCH`, and one credential source: `GITHUB_TOKEN` (fine-grained, scoped) or `GITHUB_USE_GH_CLI=true` for an approved local GitHub CLI credential. Never put tokens in remote URLs, Git config, packages or logs. `GITHUB_PUBLISH_ENABLED=false` by default. The real transport verifies the authenticated account matches the approved owner before mutations and adds an exact repository allowlist. Signed Ed25519 claims bind the exact package fingerprint, owner, repository, private visibility, branch, previous SHA and actions. Public destinations remain blocked. A failed or missing examination, missing coverage obligations, changed package or secret scan failure blocks all publication mutations.
+
+### Safe integration commands
+
+```sh
+npm run integration:preflight   # validates configuration; prints no secrets; no external mutation
+npm run integration:models      # paid Claude/Gemini calls only when enabled and within limits
+npm run integration:authorize   # operator signs exact package and destination (separate approval)
+npm run integration:publish     # GitHub mutations only with signed authorization and approval
+```
+
+`integration:models` does nothing unless `LOCAL_MODEL_ENABLED=true` and/or `GEMINI_CLIENT_ENABLED=true`. It records questions, sanitized evidence, compiled mold, executable plan, validation outcome, development verification, holdout result, provider usage, reserved budget and failure diagnostics under `data/integration/reports/`. The Claude smoke test uses the supported fictional `library` contract with deterministic personas and service fixtures; no scripted executable plan is substituted. A failed real-model result is reported truthfully.
+
+`integration:authorize` requires `PUBLISH_ISSUER`, `PUBLISH_PRIVATE_KEY_FILE`, and `PUBLISH_APPROVE_DESTINATION=<owner>/<repository>` matching the approved destination. It re-verifies the packaged candidate and writes a signed authorization file. `integration:publish` additionally requires `PUBLISH_APPROVE_PACKAGE=<exact package fingerprint>` and the same destination approval, re-verifies examination, eligibility, coverage obligations, package inventory and secret scan, verifies the GitHub account identity, then uses the M5 durable journal and idempotent recovery path.
+
+### First authorized end-to-end test (do not run until approved)
+
+1. Keep all flags false. Run `npm run integration:preflight` and confirm `ok: true` after filling local `.env` values.
+2. Set `MODEL_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, `MODEL_ID`, `MODEL_MAX_OUTPUT_TOKENS`, `LOCAL_MODEL_BUDGET_USD=3.00`, `MODEL_MAX_REQUEST_USD`, `LOCAL_MODEL_ENABLED=true`, optionally the Gemini settings, then run `npm run integration:models`. Review the report in `data/integration/reports/`.
+3. Set `GITHUB_PUBLISH_ENABLED=false` while reviewing. Generate an operator Ed25519 key pair outside the repository and set `PUBLISH_ISSUER` and `PUBLISH_PRIVATE_KEY_FILE`. Set `PUBLISH_APPROVE_DESTINATION=Lozaashenafi/harness-integration-test`, then run `npm run integration:authorize`. Review the authorization file and its exact package fingerprint.
+4. Only after explicit approval of the actual destination, set `GITHUB_PUBLISH_ENABLED=true` and `PUBLISH_APPROVE_PACKAGE=<fingerprint from authorize>`, keep `PUBLISH_APPROVE_DESTINATION` unchanged, and run `npm run integration:publish`.
+
+### Known limitations and boundaries
+
+- Unknown client domains still require independently authored trusted capability contracts, policies and holdout fixtures. The harness does not perform unrestricted software generation and adds no client-specific logic to the interpreter.
+- Automated M6 tests use mocked Anthropic, mocked Gemini and mocked GitHub REST responses with real local MCP, Git and loopback fixtures.
+- No actual Claude API request, actual Gemini API request, real GitHub repository creation or remote commit verification was performed while implementing M6. Those remain operator-authorized manual smoke tests.
+- External certification, deployment, issue/registry evidence and official Sim Hours attempts remain separate and unsupported.
+- Credentials stay in `.env` or operator-local key files outside the repository. Never commit them or place them in generated packages or reports.
+
+## Run M5 locally
 
 ## Run M5 locally
 
@@ -212,10 +261,11 @@ Configure through private environment variables. Never put values in orders or s
 | `SIMHOURS_MODEL_OPENAI_BASE_URL`, `SIMHOURS_MODEL_API_KEY` | Sandbox configuration. Setting the sandbox budget, endpoint or key selects sandbox mode. All three and MODEL_ID must be nonblank. Local credentials never fill missing sandbox values |
 | `SIMHOURS_BUDGET_USD` | Required run budget for metered providers. Setting it also selects sandbox credentials for the configured adapter |
 | `MODEL_MAX_REQUEST_USD` | Operator-supplied, authoritative maximum charge per request, including input and output. Leave unset if unknown. Never use an estimate |
+| `MODEL_REQUEST_TIMEOUT_MS` | Per model call limit. Default 20000, maximum 3600000, bounded by the active operation deadline |
 | `DISCOVERY_TIMEOUT_MS` | Default 120000, maximum 3600000, bounded by the active run deadline |
 | `DISCOVERY_MODEL_CALLS` | Default and maximum 124 calls per order, including repairs |
 
-The HTTP adapter posts JSON to `/chat/completions` over HTTPS or local loopback HTTP, disables redirects, requests JSON output and limits generation to 4096 tokens. Each model call has at most 20 seconds. The provider records identifiers, input and output tokens and metered `usage.cost_usd` only when supplied. A required budget reserves the entire configured ceiling before each attempt, including uncertain failures. Reservations are conservative limits, separate from usage. Missing pricing blocks metered execution. There is no automatic pricing lookup. Tests use a script or an injected fetch response.
+The HTTP adapter posts JSON to `/chat/completions` over HTTPS or local loopback HTTP, disables redirects, requests JSON output and limits generation to 4096 tokens. Each model call has at most `MODEL_REQUEST_TIMEOUT_MS` (default 20 seconds), bounded by the active operation deadline. The provider records identifiers, input and output tokens and metered `usage.cost_usd` only when supplied. A required budget reserves the entire configured ceiling before each attempt, including uncertain failures. Reservations are conservative limits, separate from usage. Missing pricing blocks metered execution. There is no automatic pricing lookup. Tests use a script or an injected fetch response.
 
 ## Evidence and decisions
 

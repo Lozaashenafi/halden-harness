@@ -52,9 +52,9 @@ export class GitHubClient {
   validate(d: Destination, raw: unknown) {
     const parsed = repoSchema.parse(raw);
     const expected =
-      "https://github.com/" + owner.parse(d.owner) + "/" + repository.parse(d.repository);
+      "https://github.com/" + parsed.owner.login + "/" + repository.parse(d.repository);
     if (
-      parsed.owner.login !== d.owner ||
+      parsed.owner.login.toLowerCase() !== owner.parse(d.owner).toLowerCase() ||
       parsed.name !== d.repository ||
       parsed.archived ||
       parsed.visibility !== d.visibility ||
@@ -64,6 +64,24 @@ export class GitHubClient {
     )
       throw Error("GitHub repository identity mismatch");
     return parsed;
+  }
+  async account() {
+    const result = await this.request("/user");
+    return z.object({ login: owner }).parse(result.value).login;
+  }
+  async verifyOwner(expected: string, kind: "organization" | "personal" = "personal") {
+    const normalized = owner.parse(expected).toLowerCase();
+    const login = await this.account();
+    if (kind === "personal") {
+      if (login.toLowerCase() !== normalized)
+        throw Error("GitHub authenticated account does not match approved owner");
+      return login;
+    }
+    const result = await this.request("/user/orgs");
+    const orgs = z.array(z.object({ login: owner })).parse(result.value);
+    if (!orgs.some((org) => org.login.toLowerCase() === normalized))
+      throw Error("GitHub authenticated account does not match approved owner");
+    return login;
   }
   async find(d: Destination) {
     const result = await this.request(this.route(d));
@@ -79,7 +97,10 @@ export class GitHubClient {
       kind === "organization" ? "/orgs/" + owner.parse(d.owner) + "/repos" : "/user/repos";
     if (kind === "personal") {
       const me = await this.request("/user");
-      if (z.object({ login: owner }).parse(me.value).login !== d.owner)
+      if (
+        z.object({ login: owner }).parse(me.value).login.toLowerCase() !==
+        owner.parse(d.owner).toLowerCase()
+      )
         throw Error("GitHub personal owner mismatch");
     }
     valid();

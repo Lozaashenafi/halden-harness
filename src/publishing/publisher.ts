@@ -59,6 +59,7 @@ export type PublishingConfig = {
   github: GitHubClient;
   git: GitClient;
   owners: Readonly<Record<string, "organization" | "personal">>;
+  repositories?: readonly string[];
   now?: () => number;
 };
 
@@ -91,6 +92,15 @@ export class Publisher {
   private live(a?: Claims) {
     if (!this.config.enabled || !this.valid() || (a && Date.parse(a.expires) <= this.now()))
       throw Error("Publishing disabled, cancelled or expired");
+  }
+  private destination(a: Pick<Claims, "owner" | "repository">) {
+    if (
+      !Object.hasOwn(this.config.owners, a.owner) ||
+      !this.config.authority.owners.includes(a.owner)
+    )
+      throw Error("Publication authorization binding mismatch");
+    if (this.config.repositories && !this.config.repositories.includes(a.repository))
+      throw Error("Unauthorized repository destination");
   }
   private file(id: string) {
     if (!claims.shape.nonce.safeParse(id).success) throw Error("Invalid publication identifier");
@@ -133,14 +143,13 @@ export class Publisher {
       a.run !== b.run ||
       a.product !== b.product ||
       a.packageFingerprint !== project.manifest.fingerprint ||
-      !Object.hasOwn(this.config.owners, a.owner) ||
-      !this.config.authority.owners.includes(a.owner) ||
       (a.visibility === "public" && !this.config.authority.public) ||
       (b.parent === null
         ? a.previous !== null || a.actions[0] !== "create"
         : !a.previous || a.actions[0] !== "push")
     )
       throw Error("Publication authorization binding mismatch");
+    this.destination(a);
     const authorizationFingerprint = hash(signingBytes("publish", a).toString());
     const existing = fs.existsSync(this.file(a.nonce)) ? this.read(a.nonce) : undefined;
     if (existing) {
@@ -194,12 +203,9 @@ export class Publisher {
       this.now(),
     );
     this.live(a);
-    if (
-      !Object.hasOwn(this.config.owners, a.owner) ||
-      !this.config.authority.owners.includes(a.owner) ||
-      (a.visibility === "public" && !this.config.authority.public)
-    )
+    if (a.visibility === "public" && !this.config.authority.public)
       throw Error("Publishing destination unavailable");
+    this.destination(a);
     locks.add(this.directory);
     let work: string | undefined;
     const valid = () => this.live(a);

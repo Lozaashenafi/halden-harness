@@ -363,7 +363,11 @@ export function cases(m: Mold): Case[] {
     },
   ];
 }
-export async function fixture(domain: "plant" | "library" = "plant", interval = 14) {
+export async function fixture(
+  domain: "plant" | "library" = "plant",
+  interval = 14,
+  worldPort?: number,
+) {
   const library = domain === "library",
     policy = contracts(library);
   for (const [name, c] of Object.entries(policy.tools)) {
@@ -406,7 +410,7 @@ export async function fixture(domain: "plant" | "library" = "plant", interval = 
     inputSchema: c.input,
     outputSchema: c.output,
   }));
-  const p = await plant(interval, { library, tools, call: fake(true) });
+  const p = await plant(interval, { library, tools, call: fake(true), port: worldPort });
   if (library)
     Object.assign(p.order, {
       client_name: "Cedar Library",

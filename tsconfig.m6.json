@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "noEmit": true },
+  "include": [
+    "src/**/*.ts",
+    "clients/gemini/*.ts",
+    "integration/*.ts",
+    "tests/m6.test.ts",
+    "simulator/products.ts",
+    "simulator/holdouts.ts",
+    "simulator/examine-products.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

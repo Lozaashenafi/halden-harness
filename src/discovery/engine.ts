@@ -2,8 +2,8 @@ import { register, clarify } from "./conflicts.js";
 import { z } from "zod";
 import { operationDeadline, WorldClient } from "../core/world-client.js";
 import type { OrderInput } from "../types/order.js";
-import { invoke, ModelFailure, type Provider } from "../models/provider.js";
-import { configuredProvider } from "../models/openai-compatible.js";
+import { invoke, ModelFailure, requestTimeoutMs, type Provider } from "../models/provider.js";
+import { configuredProvider } from "../models/configured.js";
 import { compile, high } from "../mold/compiler.js";
 import { MoldStore } from "../mold/store.js";
 import { response, discoveryContext, type Mold } from "../mold/schema.js";
@@ -81,6 +81,7 @@ export async function discoverAndCompile(
   const model = String(clean(provider.model));
   const limit = opts.callLimit ?? Number(process.env.DISCOVERY_MODEL_CALLS ?? 124);
   if (!Number.isInteger(limit) || limit < 1 || limit > 124) throw new ModelFailure("configuration");
+  const requestTimeout = requestTimeoutMs();
   return operationDeadline.run(deadline, async () => {
     check();
     opts.progress?.("Reading the client brief and service schemas.");
@@ -116,7 +117,7 @@ export async function discoverAndCompile(
         const result = await invoke(provider, {
           system,
           signal,
-          timeoutMs: Math.min(20000, deadline - Date.now()),
+          timeoutMs: Math.min(requestTimeout, deadline - Date.now()),
           input: {
             schema: z.toJSONSchema(response),
             ...ids,
