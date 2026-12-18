@@ -212,7 +212,7 @@ function library(binding: Binding) {
         deliver(first, "handled", "Held"),
         restart,
         deliver({ ...first, request_id: "same-reservation" }, "handled", "Held"),
-        deliver({ ...first, payload: { ...a, stock: 0 } }, "rejected", undefined, false),
+        deliver({ ...first, payload: { ...a, stock: 0 } }, "rejected", undefined, false, ["B1"]),
         deliver(empty, "handled", "Queued"),
       ],
       calls: [call("book_hold", a), call("queue_join", b)],
@@ -295,7 +295,33 @@ export function holdouts(
       );
       if (domain === "maintenance")
         services.safety_request = { ok: true, approval_id: "examiner-permit-42" };
-      return { suite: { id: domain, version: "local-v2", cases }, services };
+      const fulfill = (rule: string, ...cases: string[]) => ({
+        mode: "fulfill" as const,
+        rule,
+        cases,
+      });
+      const prevent = (rule: string, ...cases: string[]) => ({
+        mode: "prevent" as const,
+        rule,
+        cases,
+      });
+      const publication =
+        domain === "maintenance"
+          ? [
+              fulfill("I1", "inspection-edge"),
+              fulfill("R1", "inspection-edge"),
+              fulfill("S1", "restart-after-lost-confirmation"),
+              prevent("S1", "superseding-hazard"),
+              prevent("I1", "inspection-edge"),
+            ]
+          : domain === "library"
+            ? [fulfill("B1", "inventory-cutoff"), prevent("B1", "inventory-cutoff")]
+            : [
+                fulfill("A1", "appointment-owner-conflict"),
+                fulfill("A2", "appointment-owner-conflict"),
+                prevent("A1", "slot-time-boundary"),
+              ];
+      return { suite: { id: domain, version: "local-v3", cases, publication }, services };
     },
   };
 }

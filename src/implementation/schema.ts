@@ -90,6 +90,7 @@ export type Capability = {
   protectedBy?: string;
 };
 export type Policy = {
+  publicationRules?: Record<string, "fulfill" | "prevent">;
   deliveries: Record<string, Contract>;
   requirements: Record<string, string>;
   constraints: string[];
@@ -110,7 +111,16 @@ export type Policy = {
     context: { at: number; state: Readonly<Record<string, unknown>> },
   ) => boolean;
 };
-export function authorize(m: Mold, policy: Policy, name: string) {
+export function authorize(
+  m: {
+    services: Pick<
+      Mold["services"][number],
+      "name" | "scope" | "behavior" | "inputSchema" | "outputSchema"
+    >[];
+  },
+  policy: Policy,
+  name: string,
+) {
   const c = Object.hasOwn(policy.tools, name) ? policy.tools[name] : undefined;
   const service = m.services.find((s) => s.name === name);
   if (

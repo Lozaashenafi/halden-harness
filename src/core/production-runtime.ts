@@ -1,3 +1,5 @@
+import { Packager } from "../packaging/builder.js";
+import { Publisher, type PublishingConfig } from "../publishing/publisher.js";
 import { ReleaseGate, type ExaminationConfig } from "../examination/gate.js";
 import { Artifacts } from "../implementation/builder.js";
 import type { LocalProfile } from "../verification/local-verifier.js";
@@ -267,6 +269,28 @@ export function createProductionRuntime({
     orderManager: {
       submitOrder,
       getOrderStatus: (id: string) => active()?.orders.getOrderStatus(id),
+    },
+    packageProduct(version: string) {
+      const ctx = active();
+      const app = ctx?.implementation();
+      if (!app?.gate) throw Error("Local examination required");
+      return track(new Packager(app.artifacts, app.gate).packageProduct(version));
+    },
+    verifyPackage(version: string) {
+      const app = active()?.implementation();
+      if (!app?.gate) throw Error("Local examination required");
+      return new Packager(app.artifacts, app.gate).verify(version);
+    },
+    publication(config: PublishingConfig) {
+      const ctx = active();
+      const app = ctx?.implementation();
+      if (!ctx || !app?.gate) throw Error("Local examination required");
+      return new Publisher(
+        app.artifacts,
+        app.gate,
+        config,
+        () => active() === ctx && !ctx.cancel.signal.aborted,
+      );
     },
     examineLocal(version: string) {
       const ctx = active();

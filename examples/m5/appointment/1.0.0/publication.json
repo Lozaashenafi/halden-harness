@@ -1,0 +1,11 @@
+{
+  "product": "calendar",
+  "version": "1.0.0",
+  "examination": 100,
+  "packageFingerprint": "7bdf5e5732a359d5da230f739fd85dfb7f389271939c7a73bbb866880b73330e",
+  "secretScan": "passed",
+  "simulatedRepository": "https://github.com/fictional-studio/appointment",
+  "commit": "867bcd4c1c101e56d3e33f7a7f22f902ca573371",
+  "parent": null,
+  "status": "remote_verified"
+}

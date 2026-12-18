@@ -1,3 +1,4 @@
+import { appointmentGuard, slotTime } from "../src/standalone/guards.js";
 import { plant, ask } from "./maintenance.js";
 import { ScriptedProvider } from "../src/models/provider.js";
 import type { Contract, Policy, Plan } from "../src/implementation/schema.js";
@@ -21,16 +22,9 @@ const requirements = {
   "Cancel the customer's own future booking": "A2",
 };
 const constraints = ["Use virtual time and preserve slot ownership"];
-// One representation serves both the interpreter's subject keys and the service's slot keys.
-function slotTime(slot: unknown): number {
-  if (typeof slot !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(slot)) return NaN;
-  const at = Date.parse(slot);
-  return Number.isFinite(at) && new Date(at).toISOString() === slot.replace(/Z$/, ".000Z")
-    ? at
-    : NaN;
-}
 const policy: Policy = {
   guardId: "calendar-owner-v2",
+  publicationRules: { A1: "fulfill", A2: "fulfill" },
   requirements,
   constraints,
   schedules: {},
@@ -53,17 +47,7 @@ const policy: Policy = {
       },
     ]),
   ),
-  guard: (tool, input, _approved, _locked, { at, state }) => {
-    const slot = slotTime(input.slot);
-    if (!Number.isFinite(slot) || slot <= at) return false;
-    if (tool === "calendar_book") return state.booked !== true;
-    return (
-      tool === "calendar_cancel" &&
-      state.booked === true &&
-      state.customer === input.customer &&
-      state.appointment === input.appointment
-    );
-  },
+  guard: appointmentGuard,
 };
 
 function service(): Call {

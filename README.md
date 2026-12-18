@@ -1,3 +1,69 @@
+# Verified Delivery Harness — Milestone 5
+
+M5 exports a locally examined application as a standalone project and publishes it through a separately authorized GitHub workflow. The packaged project uses the same bounded interpreter and capability checks as the harness. The local demonstration uses mocked REST responses and real Git operations against local bare repositories.
+
+## Run M5 locally
+
+```sh
+node_modules/.bin/tsc -p tsconfig.m5.json
+node --import tsx --test tests/packaging.test.ts
+node --import tsx --test tests/publishing.test.ts
+node --import tsx simulator/package-products.ts
+node --import tsx simulator/publish-products.ts
+```
+
+Both demos accept a new export directory as their first argument. The publishing demo retains the local bare repositories and prints their paths. Its GitHub URLs are simulated labels. Review the [M5 samples](examples/m5) for source archives and publication reports.
+
+## Packaging and verification
+
+```text
+Immutable mold and executable → M4 eligibility → M5 coverage obligations
+  → reviewed source export → independent build and development smoke
+  → security scan and private package receipt
+  → operator-signed authorization → repository identity check
+  → staged Git commit → non-force push → exact remote SHA verification
+```
+
+M5 calls the active run's release gate and validates the original artifacts, policy, report and eligibility. Publication requires examiner-defined positive and negative obligations mapped to the trusted policy's rule classifications. A positive obligation needs a successful runtime outcome, an expected service call for that rule and an observed persistent transition on the bound subject. A negative obligation requires explicit observed prevention. A rejection-only library suite can satisfy M4's prevention evidence and still fail the M5 gate. Schema 3 reports add a successful-execution trace. Historical reports and eligibility records remain immutable.
+
+A standalone project contains pinned dependencies, reviewed runtime source, the exact plan, a minimal runtime projection, capability contracts, a sanitized public smoke scenario, summary evidence and an immutable package manifest. The projection carries machine-required rules, delivery schemas and service bindings. The export excludes the private mold and transcripts, the full holdout report, service responses, state, credentials and publishing code. The manifest binds the original examined runtime and the exported source tree separately. The host compares the inventory and manifest with its own immutable package receipt before authorizing publication.
+
+The packager scans explicit paths and hashes bounded text files, rejecting unexpected entries, symlinks, hard links, known secret values and credential patterns. Verification copies only the installed pinned dependencies into a temporary project outside the harness. It runs the TypeScript compiler and the exported development smoke tests without package lifecycle hooks or network installation. The smoke tests exercise state restart, approval and replay, virtual inspection boundaries, library reservations and appointment ownership. A new guard must first be added as a reviewed runtime module. Arbitrary closures and dynamically loaded guard code block export.
+
+### Run an exported project
+
+Use Node.js 22 or later. Inside the unpacked project, run `npm ci --ignore-scripts`, `npm run build`, and `npm test`. The harness demos use the installed dependency cache and do not need an npm download. Fill the generated `.env.example` as a private `.env` and start with `node --env-file=.env dist/standalone/main.js`.
+
+| Setting | Purpose |
+| --- | --- |
+| `PRODUCT_ENV` | `local` permits loopback HTTP service and listening addresses. Explicit `operator` mode permits an authorized HTTPS service endpoint. |
+| `PRODUCT_SERVICE_URL`, `PRODUCT_APP_TOKEN` | Authorized MCP service URL and application-scoped token |
+| `PRODUCT_CALLBACK_SECRET` | Standard Webhooks signing secret for POST `/deliver` and `/webhooks` |
+| `PRODUCT_EXPIRES_AT` | Runtime deadline at or before the examined run's expiration |
+| `PRODUCT_ID` | Optional assertion against the immutable manifest product |
+| `PRODUCT_STATE_DIR` | Private storage root, namespaced by run, product and version |
+| `PRODUCT_HOST`, `PRODUCT_PORT` | Listener address and port. GET `/health` reports product and version. |
+
+Each exported version uses one process per state directory. Moving in-flight state across standalone versions or hosting a blue-green deployment requires separate cutover integration.
+
+## Authorize and publish from a trusted host
+
+Open the examined run using the same host profile and private storage. Use `runtime.packageProduct(version)` and `runtime.verifyPackage(version)` to obtain the verified package fingerprint. Construct a publisher in the trusted host with `runtime.publication(config)`. This is a programmatic host API. No public MCP method, relay tool or generated application can publish.
+
+For a separately approved real operation, configure `enabled: true`, an Ed25519 public key and issuer, the exact allowed owners and owner types, approved commit identity, and scoped GitHub credentials. Use `new GitHubClient(apiToken)` and `new GitClient({ name, email, token: gitToken })`. Keep these credentials in the host. Use a token with access to the owner and destination. Fine-grained repository creation requires Administration write. Reading Git references requires Contents read, and Git push requires write access to the repository. The adapter uses the documented user or organization creation endpoint, repository metadata and Git ref endpoint. Organization policy, repository rules and credential access can still block an operation. [GitHub repository REST API](https://docs.github.com/en/rest/repos/repos?apiVersion=2026-03-10) · [GitHub Git-reference API](https://docs.github.com/en/rest/git/refs) · [GitHub authentication](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github)
+
+The operator signs `signingBytes("publish", claims)` with their private Ed25519 key and encodes the signature as base64url. Claims include schema, issuer, nonce, run, product, version, package fingerprint, owner, repository, visibility, branch, previous SHA, actions and expiration. Use `visibility: "private"` by default. A public destination requires explicit signed visibility and authority opt-in. Sign `actions: ["create", "push"]` and `previous: null` for creation. Sign `actions: ["push"]` and the known verified SHA for a revision. Then use `publisher.authorize({ value: claims, signature })`, `publisher.publish(id)` and `publisher.status(id)`. The nonce is the publication ID. Unkeyed package hashes provide a consistency check. The signature authenticates intent independently.
+
+## Publication recovery
+
+The journal persists authorization, repository creation intent, authoritative repository ID, commit identity, push intent and confirmed remote SHA. Git initializes a fresh project repository, checks staged paths and blob contents, and creates a deterministic commit. The trusted pre-push check compares Git's advertised old SHA with the signed expected SHA. Git pushes without force and the publisher checks GitHub's repository ID and branch SHA before recording `remote_verified`. A subsequent revision adds a child commit in the same repository.
+
+After an interrupted push, call `publisher.reconcile(id)` while the authorization and run remain valid. If the remote now has the intended commit, reconciliation records success. If it still has the expected parent, the publisher can rebuild the identical commit and retry the non-force push. Any different head blocks. A lost create result never triggers a second create automatically. An operator must confirm the repository ID and creation marker, then sign `signingBytes("reconcile-create", proof)` with the original nonce, authorization fingerprint, repository ID and proof expiry. Pass the signed proof to `publisher.reconcile(id, proof)`. The publisher checks the authoritative destination and empty branch before adopting it.
+
+M5 supports one private storage writer and the existing sequential revision restriction. Timed-out external operations may need operator reconciliation. Secret scanning provides defense in depth and still warrants human review of exported business content. The assignment's official sandbox remote, issues, registries, deployment evidence, and production release notifications require separate integration and authorization. Repository publication does not establish any of those outcomes.
+
+---
+
 # Verified Delivery Harness — Milestone 4
 
 M4 adds a local synthetic behavioral examination and a release gate for executable candidates. A candidate must pass development verification and a separate holdout before it can become locally release eligible. The existing shared runtime still delivers to the activated implementation. This milestone provides local evidence and leaves the external release contract outside the gate.

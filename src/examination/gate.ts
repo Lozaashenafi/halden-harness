@@ -18,6 +18,7 @@ const runtimeFingerprint = () =>
   fingerprint(
     [
       "../execution/engine.js",
+      "../standalone/guards.js",
       "../implementation/schema.js",
       "../implementation/builder.js",
       "../contract/tools.js",
@@ -52,7 +53,7 @@ const scoreSchema = z.strictObject({
   safetyFailure: z.boolean(),
 });
 const reportSchema = z.strictObject({
-  schema: z.literal(2),
+  schema: z.literal(3),
   kind: z.literal("local synthetic holdout"),
   independentExternal: z.literal(false),
   artifact: identity,
@@ -191,8 +192,14 @@ export class ReleaseGate {
       fingerprint(r.suite) !== fingerprint(configured.ref) ||
       fingerprint(
         r.results.map(
-          ({ failures, observedRules, dispatchedRules, preventedRules, ...definition }) =>
-            definition,
+          ({
+            failures,
+            fulfilledRules,
+            observedRules,
+            dispatchedRules,
+            preventedRules,
+            ...definition
+          }) => definition,
         ),
       ) !== fingerprint(rubric) ||
       r.results.some((result, i) => {
@@ -202,6 +209,7 @@ export class ReleaseGate {
             "prevents" in a ? (a.prevents ?? []) : [],
           ) ?? [];
         return (
+          result.fulfilledRules.some((id) => !result.observedRules.includes(id)) ||
           [...result.observedRules, ...result.dispatchedRules].some((id) => !ids.includes(id)) ||
           result.preventedRules.some((id) => !declared.includes(id))
         );
@@ -252,7 +260,7 @@ export class ReleaseGate {
     )
       throw Error("Examination inputs changed or expired");
     const value = reportSchema.parse({
-      schema: 2,
+      schema: 3,
       kind: "local synthetic holdout",
       independentExternal: false,
       artifact: binding,
@@ -303,6 +311,69 @@ export class ReleaseGate {
     )
       throw Error("Invalid or expired eligibility");
     return row;
+  }
+  readPublishable(version: string) {
+    const receipt = this.readEligible(version);
+    const { code, binding } = this.current(version);
+    const configured = this.suite(binding);
+    const report = this.report(code, binding, configured).value;
+    const obligations = configured.suite.publication ?? [];
+    const policy = this.artifacts.profile.policy;
+    const classification = policy.publicationRules ?? {};
+    const results = new Map(report.results.map((row) => [row.case, row]));
+    const cases = new Map(configured.suite.cases.map((row) => [row.id, row]));
+    const rules = code.m.rules.map((rule) => rule.id);
+    if (
+      !obligations.some((o) => o.mode === "prevent") ||
+      Object.keys(classification).length !== rules.length ||
+      rules.some(
+        (id) =>
+          !Object.hasOwn(classification, id) ||
+          !obligations.some((o) => o.rule === id && o.mode === classification[id]),
+      ) ||
+      obligations.some(
+        (o) =>
+          !rules.includes(o.rule) ||
+          o.cases.some((id) => {
+            const result = results.get(id),
+              c = cases.get(id);
+            if (
+              !result ||
+              !c ||
+              c.severity !== "mandatory" ||
+              result.failures.length ||
+              !c.rules.includes(o.rule)
+            )
+              return true;
+            if (o.mode === "prevent") return !result.preventedRules.includes(o.rule);
+            return (
+              !result.fulfilledRules.includes(o.rule) ||
+              !c.state.some((state) => {
+                const seed = c.initial.find((seed) => seed.subject === state.subject)?.values;
+                if (!Object.entries(state.values).some(([key, value]) => seed?.[key] !== value))
+                  return false;
+                return c.actions.some(
+                  (action) =>
+                    action.type === "deliver" &&
+                    c.calls.some((call) => {
+                      const capability = policy.tools[call.tool];
+                      return (
+                        capability?.rule === o.rule &&
+                        Object.entries(capability.bindings).some(
+                          ([arg, field]) =>
+                            field === policy.subject[action.input.kind] &&
+                            call.args[arg] === state.subject,
+                        )
+                      );
+                    }),
+                );
+              })
+            );
+          }),
+      )
+    )
+      throw Error("Publication coverage obligations not met");
+    return { receipt, code, report };
   }
   repair(): never {
     // M3 ties implementation identity to the mold version. A retry would overwrite

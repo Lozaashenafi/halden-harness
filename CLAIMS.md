@@ -1,3 +1,79 @@
+# Milestone 5 — verified packaging and authorized publication
+
+Started from clean `main` at `d5da9c8` in `halden-harness`, with origin `https://github.com/Lozaashenafi/halden-harness.git`. The assignment's authoritative release contract expects actual release records and separate sandbox repository, registry and deployment evidence. The M5 publisher intentionally records only repository publication. It emits no Factory release calls. Both new stages use zero model calls.
+
+## Validation
+
+| Command | Baseline | Final |
+| --- | --- | --- |
+| npm run build | Passed, exit 0 | Passed, exit 0 |
+| npm run build -- --noEmit | Passed, exit 0 | Passed, exit 0 |
+| node_modules/.bin/tsc -p tsconfig.m3.json | Passed, exit 0 | Passed, exit 0 |
+| node_modules/.bin/tsc -p tsconfig.m4.json | Passed, exit 0 | Passed, exit 0 |
+| node_modules/.bin/tsc -p tsconfig.m5.json | New | Passed, exit 0 |
+| npm test | 146/146, exit 0 | 160/160, exit 0 |
+| npm run relay:test | 18/18, exit 0 | 18/18, exit 0 |
+| npm run test:simulation | 9/9 scenarios, 83/83 checks, exit 0 | 9/9 scenarios, 83/83 checks, exit 0 |
+| node --import tsx --test tests/discovery.test.ts | 23/23, exit 0 | 23/23, exit 0 |
+| node --import tsx --test tests/implementation.test.ts | 32/32, exit 0 | 32/32, exit 0 |
+| node --import tsx --test tests/examination.test.ts | 14/14, exit 0 | 14/14, exit 0 |
+| node --import tsx --test tests/packaging.test.ts | New | 5/5, exit 0 |
+| node --import tsx --test tests/publishing.test.ts | New | 9/9, exit 0 |
+| node --import tsx simulator/package-products.ts | New | Three standalone projects built and verified, exit 0 |
+| node --import tsx simulator/publish-products.ts | New | Four verified local commits in three mock repositories and one gated rejection, exit 0 |
+| git diff --check | Clean, exit 0 | Clean, exit 0 |
+
+All final suites reported zero failures or skips. The main suite includes the standalone suites. Existing test assertions were preserved. During development the TypeScript build caught a publication record type that shadowed the built-in Record helper. The record type was renamed before final validation.
+
+## Files
+
+| Files | Scope |
+| --- | --- |
+| src/examination/{schema,oracle,gate}.ts | Schema 3 observes successful rule execution. Publication verifies required fulfilled and prevented obligations against trusted classifications and related service and state transitions. |
+| src/execution/engine.ts, src/implementation/schema.ts | Minimal runtime projection and trusted publication rule classification |
+| src/core/production-runtime.ts | Trusted host package verification and publication operations |
+| src/standalone/{application,guards,main,server,smoke}.ts | Shared-engine independent runtime, explicit operator configuration, reviewed guards and public development tests |
+| src/packaging/{builder,files}.ts | Source export, pinned dependency cache, standalone build, inventory, secret scan and immutable package receipts |
+| src/publishing/{authorization,github-client,git-client,publisher}.ts | Ed25519 authorization, GitHub REST client, controlled Git and durable recovery |
+| simulator/{appointment,products,holdouts}.ts | Reviewed guard wiring and independent publication obligations |
+| simulator/{mock-publication,package-products,publish-products}.ts | Local bare Git transport, mocked API and demos |
+| tests/{packaging,publishing}.test.ts, tsconfig.m5.json | 14 additional tests and M5 type coverage |
+| examples/m5/, README.md, CLAIMS.md | Sanitized archives, test reports and operations guide |
+
+## Acceptance mapping
+
+P and G identifiers refer to the corresponding tests in the packaging and publishing files. All evidence is local.
+
+| IDs | Evidence |
+| --- | --- |
+| 1, 2, 3, 5, 6 | P1 blocks missing or failed examination, expiration, changed plan and guard |
+| 4 | P2 uses valid M4 prevention coverage and blocks M5 publication |
+| 7, 8, 9 | P4 verifies the standalone artifact. P5 builds and executes a signed loopback delivery from an independent directory. |
+| 10, 11, 12, 13 | P5 executes exported smoke tests, and G2 builds the maintenance root and revision with package-verified scheduling, restart and approval behavior. The appointment demo verifies its owner guard. |
+| 14 | P3 stops a functioning but nonportable guard closure |
+| 15, 16 | P4 rejects changed hashes, symlinks and detected credentials. G3 blocks an injected publisher credential before remote mutation. |
+| 17, 18, 35 | P4 checks package inventory for private holdout data and credentials. G3 tests host credential exclusion before Git. |
+| 19, 20, 21, 22, 23 | G1 rejects missing and forged grants, destination substitution, expiry and unauthorized public visibility |
+| 24, 25, 26, 27 | G2 uses mocked API creation, real Git init and commits, a bare push, and remote SHA verification |
+| 28, 29 | G2 repeats a verified attempt. G3 rejects an unrelated existing destination. |
+| 30 | G4 refuses blind creation retry and requires authenticated repository-ID reconciliation |
+| 31 | G5 reconciles a lost push confirmation. G7 rebuilds the same commit after an interruption before push. |
+| 32 | G5 rejects the wrong observed SHA. G8 preserves an independently changed branch during push. |
+| 33 | G2 verifies that maintenance 2.0.0 has the exact previously published parent commit |
+| 34 | G9 blocks the failed revision before any API request and preserves the remote branch |
+| 36 | G1 rejects unsafe identifiers. P4 rejects unsafe paths. G8 exercises the fixed push control. |
+| 37 | G6 blocks expired authorization and closed runs before requests |
+| 38, 39 | Halden production and simulation regressions plus all M3 and M4 suites |
+| 40 | G1–G9 and both demos use injected REST and local or in-process fictional services |
+
+## Demonstration and limits
+
+Source and result archives are in `examples/m5`. The maintenance 14-day build and seven-day revision both scored 100/100 and passed standalone safety and scheduling tests. The revision preserved the first commit. Library and appointment each scored 100/100 and produced independent projects and commits. The defective maintenance revision scored 57/100, failed the mandatory safety gate and caused zero publication requests in the demo. G9 separately verifies that the prior published commit remains intact in that situation.
+
+The local publisher verifies exact Git objects and binds authorization to the exact immutable package. It relies on trusted installed dependencies, a controlled host, private storage and a single writer. Secret scanning cannot identify arbitrary confidential prose. The GitHub adapter was checked against official repository and ref documentation and exercised through injected HTTP. No live GitHub repository was created, no actual GitHub push or deployment occurred, and no live service or model was contacted. Actual organizational rules, endpoint credentials, remote access, dependency retrieval, state cutover and official sandbox/deployment/release evidence remain externally unverified. The failed-create recovery requires a signed operator attestation and a matching authoritative repository ID. Expired authorizations and uncertain operations without corroborating evidence remain blocked.
+
+---
+
 # M4 final hardening
 
 Started on clean `main` at `fdd0be3`. The existing 141 cases remain and five examination cases were added. Existing assertions and historical example reports were preserved. The current managed examination writes schema 2 reports.

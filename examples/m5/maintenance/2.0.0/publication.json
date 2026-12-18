@@ -1,0 +1,11 @@
+{
+  "product": "desk",
+  "version": "2.0.0",
+  "examination": 100,
+  "packageFingerprint": "cf740782d55ca5b309a5d8d4bd606d7b7b9709140c5a63e2c927510026c98479",
+  "secretScan": "passed",
+  "simulatedRepository": "https://github.com/fictional-studio/maintenance",
+  "commit": "87698e67cabc54157349042b0827246c7df778af",
+  "parent": "5721034adcfa040f76259e9902de407c387a3045",
+  "status": "remote_verified"
+}

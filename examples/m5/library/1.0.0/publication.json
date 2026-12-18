@@ -1,0 +1,11 @@
+{
+  "product": "desk",
+  "version": "1.0.0",
+  "examination": 100,
+  "packageFingerprint": "4172aabae161408ad658c03085a82fc78b1a25281754b0514eed09a6c69b63ff",
+  "secretScan": "passed",
+  "simulatedRepository": "https://github.com/fictional-studio/library",
+  "commit": "129f8a0c54f8543ff0df8132b6f9b3104d5a087e",
+  "parent": null,
+  "status": "remote_verified"
+}

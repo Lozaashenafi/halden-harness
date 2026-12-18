@@ -1,3 +1,4 @@
+import { maintenanceGuard, libraryGuard } from "../src/standalone/guards.js";
 import { plant, script, ask, analysis } from "./maintenance.js";
 import { ScriptedProvider } from "../src/models/provider.js";
 import {
@@ -43,6 +44,7 @@ function contracts(library: boolean): Policy {
   if (library)
     return {
       guardId: "library-stock-v1",
+      publicationRules: { B1: "fulfill" },
       requirements: { "Reserve or enqueue": "B1" },
       constraints: ["Stock cannot be negative"],
       schedules: {},
@@ -55,11 +57,11 @@ function contracts(library: boolean): Policy {
         book_hold: capability(["isbn", "reservation"]),
         queue_join: capability(["isbn", "reservation"]),
       },
-      guard: (name, input) =>
-        Number(input.stock) >= 0 && (name === "book_hold") === Number(input.stock) > 0,
+      guard: libraryGuard,
     };
   return {
     guardId: "plant-lockout-v1",
+    publicationRules: { R1: "fulfill", I1: "fulfill", S1: "fulfill" },
     safety: { kind: "machine.fault", flag: "hazard", lock: "plant_lock", notify: "safety_notify" },
     requirements: {
       "Lock and escalate hazardous faults": "S1",
@@ -82,12 +84,7 @@ function contracts(library: boolean): Policy {
       cleared_dispatch: { ...work(), protectedBy: "safety_request", lock: "release" },
       inspect_asset: capability(["asset", "tick"]),
     },
-    guard: (name, input, approved, locked) => {
-      if (name === "plant_assign") return !locked && input.hazard === false;
-      if (name === "inspect_asset") return !locked && typeof input.tick === "string";
-      if (name === "plant_lock" || name === "safety_notify") return input.hazard === true;
-      return input.hazard === true && locked && (name !== "cleared_dispatch" || approved);
-    },
+    guard: maintenanceGuard,
   };
 }
 const delivery = (kind: string, payload: Contract, response: string) => ({

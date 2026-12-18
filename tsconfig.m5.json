@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.m4.json",
+  "include": [
+    "src/**/*.ts",
+    "simulator/package-products.ts",
+    "simulator/publish-products.ts",
+    "tests/packaging.test.ts",
+    "tests/publishing.test.ts"
+  ]
+}

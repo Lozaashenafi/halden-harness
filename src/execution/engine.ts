@@ -116,7 +116,15 @@ const database = z.object({
   events: z.record(z.string(), z.string()),
 });
 type Job = z.infer<typeof job>;
-export type Code = { m: Mold; plan: Plan };
+export type RuntimeMold = Pick<Mold, "runId" | "productId" | "version"> & {
+  services: Pick<
+    Mold["services"][number],
+    "name" | "scope" | "behavior" | "inputSchema" | "outputSchema"
+  >[];
+  rules: Pick<Mold["rules"][number], "id" | "priority">[];
+  specification: { application: Pick<Mold["specification"]["application"], "deliveries"> };
+};
+export type Code<M extends RuntimeMold = Mold> = { m: M; plan: Plan };
 export type ExecutionStep = Readonly<{
   run: string;
   product: string;
@@ -134,7 +142,7 @@ export class Engine {
   constructor(
     private file: string,
     private policy: Policy,
-    private load: (version: string) => Code,
+    private load: (version: string) => Code<RuntimeMold>,
     private call: (tool: string, args: Values, step: ExecutionStep) => Promise<unknown>,
     private valid: () => boolean,
     private completedStep?: (step: ExecutionStep) => void,

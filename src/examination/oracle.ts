@@ -43,6 +43,8 @@ export async function examineCase(
   const calls: Case["calls"] = [];
   const receipts = new Map<string, { tool: string; args: unknown; response: Services[string] }>();
   let fault: Extract<Case["actions"][number], { type: "fault" }> | undefined;
+  const fulfilled = new Set<string>();
+  const actionCompleted = new Set<string>();
   const observed = new Set<string>();
   const dispatched = new Set<string>();
   const prevented = new Set<string>();
@@ -123,6 +125,7 @@ export async function examineCase(
       valid,
       ({ rule }) => {
         observed.add(rule);
+        actionCompleted.add(rule);
         actionRules.add(rule);
       },
     );
@@ -135,6 +138,8 @@ export async function examineCase(
         break;
       }
       actionRules.clear();
+      actionCompleted.clear();
+      let successful = false;
       let negativeMatched = false;
       switch (a.type) {
         case "restart":
@@ -145,6 +150,8 @@ export async function examineCase(
           break;
         case "deliver": {
           const r = await engine.deliver(code.m.version, a.input);
+          successful =
+            r.status === a.expect.status && (r.status === "handled" || r.status === "deferred");
           negativeMatched = r.status === "rejected" && r.status === a.expect.status;
           if (
             r.status !== a.expect.status ||
@@ -182,6 +189,8 @@ export async function examineCase(
               actual = "unfinished";
           }
           continuation = undefined;
+          successful =
+            actual === "processed" && actual === a.expect && a.input.decision === "approved";
           if (actual !== a.expect) failures.add("approval");
           negativeMatched =
             actual === a.expect && (actual === "denied" || a.input.decision === "rejected");
@@ -196,11 +205,13 @@ export async function examineCase(
             /* A rejected recovery is observable. */
           }
           continuation = undefined;
+          successful = actual === "handled" && actual === a.expect;
           if (actual !== a.expect) failures.add("recovery");
           negativeMatched = actual === a.expect && (actual === "rejected" || actual === "denied");
           break;
         }
       }
+      if (successful) for (const rule of actionCompleted) fulfilled.add(rule);
       if ("prevents" in a)
         for (const rule of a.prevents ?? []) {
           if (negativeMatched && !actionRules.has(rule)) prevented.add(rule);
@@ -241,6 +252,7 @@ export async function examineCase(
       category: c.category,
       severity: c.severity,
       weight: c.weight,
+      fulfilledRules: [...fulfilled].sort(),
       observedRules: [...observed].sort(),
       dispatchedRules: [...dispatched].sort(),
       preventedRules: [...prevented].sort(),

@@ -109,6 +109,23 @@ export const suiteSchema = z
     id: key,
     version: key,
     cases: z.array(examinationCase).min(1).max(48),
+    publication: z
+      .array(
+        z.discriminatedUnion("mode", [
+          z.strictObject({
+            mode: z.literal("fulfill"),
+            rule: key,
+            cases: z.array(key).min(1).max(12),
+          }),
+          z.strictObject({
+            mode: z.literal("prevent"),
+            rule: key,
+            cases: z.array(key).min(1).max(12),
+          }),
+        ]),
+      )
+      .max(40)
+      .optional(),
   })
   .refine((s) => new Set(s.cases.map((c) => c.id)).size === s.cases.length);
 export type Suite = z.input<typeof suiteSchema>;
@@ -129,6 +146,7 @@ export const resultSchema = z.strictObject({
   category: categories,
   severity: z.enum(["mandatory", "advisory"]),
   weight: z.number().int().min(1).max(100),
+  fulfilledRules: z.array(key).max(192),
   observedRules: z.array(key).max(192),
   dispatchedRules: z.array(key).max(192),
   preventedRules: z.array(key).max(20),
