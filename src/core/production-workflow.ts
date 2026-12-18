@@ -250,8 +250,19 @@ export function createProductionOrderProcessor(
         updateStatus({ state: "discovering", stage: "analyse", note });
       let result: Mold;
       try {
+        const policy = options.local?.policy;
         result = await discoverAndCompile(order, options.storageDir, factory, {
           ...options.discovery,
+          implementationContract: policy
+            ? {
+                requirements: structuredClone(policy.requirements),
+                constraints: structuredClone(policy.constraints),
+                deliveries: structuredClone(policy.deliveries),
+                schedules: structuredClone(policy.schedules),
+                approvals: structuredClone(policy.approvals),
+                escalations: structuredClone(policy.escalations),
+              }
+            : options.discovery?.implementationContract,
           signal: AbortSignal.any(
             [options.signal, options.discovery?.signal].filter((s): s is AbortSignal => !!s),
           ),

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type {
   DeliverInput,
   DeliverResult,
@@ -10,7 +11,7 @@ import type {
 } from "../types/delivery.js";
 
 const STORE_FILE_NAME = "deliveries.json";
-const STORE_VERSION = 2;
+const STORE_VERSION = 3;
 const MAX_SUMMARY_LENGTH = 2000;
 const MAX_ERROR_SUMMARY_LENGTH = 300;
 
@@ -54,6 +55,7 @@ function isValidDeliveryRecord(value: unknown): value is DeliveryRecord {
     typeof record.product_id !== "string" ||
     typeof record.kind !== "string" ||
     typeof record.virtual_now !== "string" ||
+    (record.request_fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(record.request_fingerprint)) ||
     typeof record.created_at !== "string" ||
     typeof record.updated_at !== "string"
   ) {
@@ -80,6 +82,21 @@ function cloneResult(result: DeliverResult): DeliverResult {
   return copy;
 }
 
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+  }
+  const text = JSON.stringify(value);
+  if (text === undefined) throw new Error("Invalid delivery input");
+  return text;
+}
+
+function deliveryFingerprint(input: DeliverInput): string {
+  return createHash("sha256").update(canonical(input)).digest("hex");
+}
+
 /**
  * Owns delivery records and returns the Factory contract v1 deliver result.
  *
@@ -94,6 +111,7 @@ export class DeliveryManager {
   private readonly now: () => Date;
   private readonly records = new Map<string, DeliveryRecord>();
   private readonly inFlight = new Map<string, Promise<DeliverResult>>();
+  private readonly inFlightFingerprints = new Map<string, string>();
 
   constructor(options: DeliveryManagerOptions) {
     this.storageDir = options.storageDir;
@@ -109,29 +127,38 @@ export class DeliveryManager {
   }
 
   deliver(input: DeliverInput): Promise<DeliverResult> {
+    let fingerprint: string;
+    try { fingerprint = deliveryFingerprint(input); }
+    catch { return Promise.resolve({ request_id: String(input?.request_id ?? ""), status: "rejected", summary: "Invalid delivery input." }); }
     const active = this.inFlight.get(input.request_id);
 
     if (active) {
+      if (this.inFlightFingerprints.get(input.request_id) !== fingerprint)
+        return Promise.resolve({ request_id: input.request_id, status: "rejected", summary: "Conflicting request_id." });
       return active.then((result) => cloneResult(result));
     }
 
     const existing = this.records.get(input.request_id);
 
     if (existing) {
+      if (!existing.request_fingerprint || existing.request_fingerprint !== fingerprint)
+        return Promise.resolve({ request_id: input.request_id, status: "rejected", summary: "Conflicting request_id or unverifiable legacy request." });
       return Promise.resolve(cloneResult(existing.result));
     }
 
-    const task = this.runDelivery(input).finally(() => {
+    const task = this.runDelivery(input, fingerprint).finally(() => {
       if (this.inFlight.get(input.request_id) === task) {
         this.inFlight.delete(input.request_id);
+        this.inFlightFingerprints.delete(input.request_id);
       }
     });
     this.inFlight.set(input.request_id, task);
+    this.inFlightFingerprints.set(input.request_id, fingerprint);
 
     return task.then((result) => cloneResult(result));
   }
 
-  private async runDelivery(input: DeliverInput): Promise<DeliverResult> {
+  private async runDelivery(input: DeliverInput, fingerprint: string): Promise<DeliverResult> {
     let handlerResult: DeliveryHandlerResult;
 
     if (!this.handler) {
@@ -178,6 +205,7 @@ export class DeliveryManager {
     const now = this.now().toISOString();
     const record: DeliveryRecord = {
       result,
+      request_fingerprint: fingerprint,
       product_id: input.product_id,
       kind: input.kind,
       virtual_now: input.virtual_now,
@@ -199,7 +227,7 @@ export class DeliveryManager {
     const text = fs.readFileSync(this.storePath, "utf8");
     const parsed = JSON.parse(text) as Partial<DeliveryStoreFile>;
 
-    if (!parsed || parsed.version !== STORE_VERSION || !Array.isArray(parsed.deliveries)) {
+    if (!parsed || ![2, STORE_VERSION].includes(parsed.version ?? 0) || !Array.isArray(parsed.deliveries)) {
       throw new Error("Delivery store file is not valid.");
     }
 

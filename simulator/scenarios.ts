@@ -569,14 +569,20 @@ export async function scenario4DuplicateDelivery(
       payload: { ticket_id: "T-1" },
     };
     const first = await env.factory.callTool<Record<string, unknown>>("deliver", args);
-    const second = await env.factory.callTool<Record<string, unknown>>("deliver", {
+    const second = await env.factory.callTool<Record<string, unknown>>("deliver", args);
+    ctx.check(
+      "identical same request_id replay returns the original result",
+      JSON.stringify(first.data) === JSON.stringify(second.data),
+      `${JSON.stringify(first.data)} vs ${JSON.stringify(second.data)}`,
+    );
+    const conflicting = await env.factory.callTool<Record<string, unknown>>("deliver", {
       ...args,
       payload: { ticket_id: "T-1", changed: true },
     });
     ctx.check(
-      "same request_id returns the original result",
-      JSON.stringify(first.data) === JSON.stringify(second.data),
-      `${JSON.stringify(first.data)} vs ${JSON.stringify(second.data)}`,
+      "conflicting same request_id is rejected",
+      conflicting.data?.status === "rejected" && /Conflicting request_id/.test(String(conflicting.data?.summary)),
+      JSON.stringify(conflicting.data),
     );
     ctx.check(
       "the application action happened once",
@@ -605,7 +611,7 @@ export async function scenario4DuplicateDelivery(
       "deliver",
       {
         ...args,
-        payload: { ticket_id: "T-1", afterRestart: true },
+        payload: { ticket_id: "T-1" },
       },
     );
     ctx.check(

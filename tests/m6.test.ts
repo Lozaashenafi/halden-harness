@@ -22,6 +22,7 @@ import { HarnessMcpAdapter } from "../clients/gemini/mcp-client.js";
 import { GeminiClient } from "../clients/gemini/model-client.js";
 import { geminiSettings } from "../clients/gemini/configuration.js";
 import { openRouterSettings } from "../clients/openrouter/configuration.js";
+import { IntegrationBudget } from "../src/models/integration-budget.js";
 import { OpenRouterClient } from "../clients/openrouter/model-client.js";
 import { preflight } from "../integration/preflight.js";
 import { GitHubClient } from "../src/publishing/github-client.js";
@@ -181,6 +182,18 @@ test("M6-04 missing Anthropic credentials fail closed with no dispatch", async (
   });
   assert.equal(provider.metered, true);
   assert.equal(calls, 0);
+});
+
+test("Claude real-run token limit accepts the bounded 32k structured response ceiling", async () => {
+  let maxTokens = 0;
+  const provider = new Anthropic("fixture-key", "claude-sonnet-5-5", 32768, async (_url, init) => {
+    maxTokens = JSON.parse(String(init?.body)).max_tokens;
+    return Response.json({ content: [{ type: "text", text: "{}" }], usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  await provider.generate(request());
+  assert.equal(maxTokens, 32768);
+  assert.throws(() => new Anthropic("fixture-key", "claude-sonnet-5-5", 32769), ModelFailure);
+  assert.equal(anthropicSettings({ ANTHROPIC_API_KEY: "fixture-key", MODEL_ID: "claude-sonnet-5-5", MODEL_MAX_OUTPUT_TOKENS: "32768" }).maxOutputTokens, 32768);
 });
 
 test("M6-05 missing authoritative model ceilings prevent dispatch", async () => {
@@ -696,8 +709,65 @@ test("discovery repair includes safe schema paths for one bounded correction", a
   };
   const mold = await discoverAndCompile(p.order, dir, world, { provider, callLimit: 8 });
   assert.equal(mold.disposition, "accepted");
-  assert.match(repairPrompt, /spec \(invalid_type\)/);
-  assert.match(repairPrompt, /rules \(invalid_type\)/);
+  assert.match(repairPrompt, /spec \(expected object\)/);
+  assert.match(repairPrompt, /rules \(expected array\)/);
+});
+
+test("captured library evidence replays offline and rejects a requirement label unsupported by its citations", async (t) => {
+  const p = await fixture("library");
+  t.after(() => p.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captured-mold-replay-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = new ConversationStore(dir, p.order);
+  const captured = [
+    {
+      requirement: "REQ-SAFETY-AUTH",
+      question: "Who may place or cancel a reservation hold, and what verification or approval must precede book_hold or queue_join for a patron?",
+      answer: "A well-formed copy.request is authorized at ingress; no additional approval is required. Missing identifiers or negative stock are rejected before any service call.",
+    },
+    {
+      requirement: "REQ-INVENTORY-ROUTING",
+      question: "What fields does a copy.request carry, and when should we call book_hold versus queue_join?",
+      answer: "For stock > 0 call book_hold once; only confirmed success reduces remaining stock by one. For stock = 0 call queue_join once and never book_hold. Both use the supplied ISBN and reservation ID.",
+    },
+    {
+      requirement: "REQ-DUPLICATE-FAILURE",
+      question: "If a copy.request repeats or its service fails or times out, what should happen?",
+      answer: "A repeated reservation ID replays its stored outcome without another mutation; idempotency_key equals that ID. Definite failures are rejected, uncertain outcomes remain pending for librarian reconciliation, and neither permits a success claim or alternate service call.",
+    },
+  ];
+  for (const item of captured) {
+    const row = log.reserve(
+      {
+        personaId: p.people[0]!.id,
+        question: item.question,
+        requirement: item.requirement,
+        reason: "Sanitized persisted interview evidence replay",
+        priority: "high",
+      },
+      "captured-claude-evidence",
+      "Librarian",
+    );
+    row.outcome = "answered";
+    row.answer = item.answer;
+  }
+  log.save();
+  const world = new WorldClient(p.order.world.mcp_url, p.order.world.factory_token);
+  const provider = new ScriptedProvider(async (input: any) => {
+    const proposed: any = (await p.provider.generate({
+      system: "Offline replay only",
+      input,
+      signal: new AbortController().signal,
+      timeoutMs: 1000,
+    })).output;
+    if (proposed.kind === "finish") proposed.rules[0].requirement = "Reserve or enqueue";
+    return proposed;
+  });
+  await assert.rejects(
+    discoverAndCompile(p.order, dir, world, { provider }),
+    /Unrelated evidence for rule B1/,
+  );
+  assert.deepEqual(new ConversationStore(dir, p.order).data.records.map(({ requirement }) => requirement), captured.map(({ requirement }) => requirement));
 });
 
 test("M6-12 model credentials never enter prompts or exported packages", async (t) => {
@@ -893,8 +963,9 @@ test("OpenRouter settings fail closed unless enabled with key, explicit model an
   assert.throws(() => openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_MODEL: "provider/model", OPENROUTER_MAX_REQUESTS: "2" }), /key/);
   assert.throws(() => openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MAX_REQUESTS: "2" }), /model/);
   assert.throws(() => openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MODEL: "provider/model" }), /limit/);
-  assert.deepEqual(openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MODEL: "provider/model", OPENROUTER_MAX_REQUESTS: "2" }), {
-    enabled: true, apiKey: "key", model: "provider/model", maxRequests: 2,
+  assert.throws(() => openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MODEL: "provider/model", OPENROUTER_MAX_REQUESTS: "2" }), /ceiling/);
+  assert.deepEqual(openRouterSettings({ OPENROUTER_CLIENT_ENABLED: "true", OPENROUTER_API_KEY: "key", OPENROUTER_MODEL: "provider/model", OPENROUTER_MAX_REQUESTS: "2", OPENROUTER_MAX_REQUEST_USD: "0.02" }), {
+    enabled: true, apiKey: "key", model: "provider/model", maxRequests: 2, requestCeilingUsd: "0.02",
   });
 });
 
@@ -982,6 +1053,48 @@ test("OpenRouter quota errors stop without Gemini or paid-provider fallback", as
   assert.equal(report.quotaExceeded, true);
   assert.equal(report.completed, false);
   assert.match(report.errors[0] ?? "", /no fallback/);
+});
+
+test("OpenRouter reserves a per-request worst-case ceiling before dispatch and records provider cost", async (t) => {
+  const { url, secret } = await startMcpServer(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "m6-openrouter-budget-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const budget = new IntegrationBudget(path.join(dir, "budget.json"), { totalUsd: "0.20", internalUsd: "0.07", externalUsd: "0.13" });
+  let calls = 0;
+  const client = new OpenRouterClient(
+    { apiKey: "fixture-key", model: "deepseek/deepseek-v4.1-flash-1214", maxRequests: 2, requestCeilingUsd: "0.13" },
+    new HarnessMcpAdapter({ url, signingSecret: secret }),
+    async () => {
+      calls++;
+      return calls === 1
+        ? Response.json({ choices: [{ message: { content: "Done", tool_calls: [] } }], usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.00001 } })
+        : Response.json({ choices: [{ message: { content: "Done", tool_calls: [] } }], usage: { cost: 0.00001 } });
+    },
+    budget,
+  );
+  const result = await client.run("Use the allowed fictional tools.");
+  assert.equal(result.completed, true);
+  assert.equal(calls, 1);
+  assert.ok(Number(budget.snapshot().reservedUsd.external) > 0);
+  assert.equal(budget.snapshot().providerReportedUsd.external, "0.000010");
+});
+
+test("OpenRouter over-ceiling cost bound blocks dispatch", async (t) => {
+  const { url, secret } = await startMcpServer(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "m6-openrouter-bound-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const budget = new IntegrationBudget(path.join(dir, "budget.json"), { totalUsd: "0.20", internalUsd: "0.07", externalUsd: "0.13" });
+  let calls = 0;
+  const client = new OpenRouterClient(
+    { apiKey: "fixture-key", model: "deepseek/deepseek-v4.1-flash-1214", maxRequests: 2, requestCeilingUsd: "0.000001" },
+    new HarnessMcpAdapter({ url, signingSecret: secret }),
+    async () => { calls++; return Response.json({ choices: [{ message: { content: "unexpected" } }] }); },
+    budget,
+  );
+  const result = await client.run("Use the allowed fictional tools.");
+  assert.equal(calls, 0);
+  assert.equal(result.requests, 0);
+  assert.equal(budget.snapshot().requests, 0);
 });
 
 test("OpenRouter API key is removed from exported integration diagnostics", () => {

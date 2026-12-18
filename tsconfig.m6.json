@@ -8,6 +8,7 @@
     "integration/*.ts",
     "tests/m6.test.ts",
     "tests/m6-e2e.test.ts",
+    "tests/integration-budget.test.ts",
     "simulator/products.ts",
     "simulator/holdouts.ts",
     "simulator/examine-products.ts"

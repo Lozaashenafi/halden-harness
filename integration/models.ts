@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { once } from "node:events";
 import { configuredProvider } from "../src/models/configured.js";
+import { anthropicSettings } from "../src/models/anthropic.js";
+import { BudgetedProvider, IntegrationBudget } from "../src/models/integration-budget.js";
 import { budgetSettings } from "../src/models/budget.js";
 import { geminiSettings } from "../clients/gemini/configuration.js";
 import { openRouterSettings } from "../clients/openrouter/configuration.js";
@@ -16,12 +18,15 @@ import {
 } from "../clients/gemini/scenarios.js";
 import { createHttpServer } from "../src/server.js";
 import { randomBytes } from "node:crypto";
+import readline from "node:readline/promises";
+import { stdin, stdout } from "node:process";
 import {
   integrationDirs,
   libraryFixture,
   openLibraryRuntime,
   reportRunEvidence,
   saveReport,
+  integrationBudget,
 } from "./common.js";
 
 function reading(storageDir: string, relative: string) {
@@ -29,14 +34,17 @@ function reading(storageDir: string, relative: string) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
 }
 
-async function runClaude(env: NodeJS.ProcessEnv, reportsDir: string) {
+async function runClaude(env: NodeJS.ProcessEnv, reportsDir: string, sharedBudget: IntegrationBudget) {
   const { runsDir, latestFile } = integrationDirs(env);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const storageDir = path.join(runsDir, "claude-" + stamp);
   fs.mkdirSync(storageDir, { recursive: true, mode: 0o700 });
-  const provider = configuredProvider(env);
-  if (provider.metered === false) throw Error("Expected a metered Claude provider");
-  if (!provider.model) throw Error("Claude model is unavailable");
+  const rawProvider = configuredProvider(env);
+  const limits = budgetSettings(env);
+  if (!limits?.ceiling) throw Error("A supported Claude request ceiling is required");
+  if (rawProvider.metered === false) throw Error("Expected a metered Claude provider");
+  if (!rawProvider.model) throw Error("Claude model is unavailable");
+  const provider = new BudgetedProvider(rawProvider, sharedBudget, limits.ceiling, anthropicSettings(env).maxOutputTokens);
   const p = await libraryFixture(env);
   const runtime = openLibraryRuntime(storageDir, { local: p.local, provider });
   const report: Record<string, unknown> = {
@@ -58,6 +66,7 @@ async function runClaude(env: NodeJS.ProcessEnv, reportsDir: string) {
     const runDir = runtime.active()!.dir;
     const evidence = reportRunEvidence(runDir, p.order);
     report["questions"] = evidence.questions;
+    report["sanitizedModelProposals"] = evidence.proposals;
     report["usage"] = evidence.usage;
     report["reservedBudget"] = evidence.reservation;
     report["molds"] = evidence.molds;
@@ -116,6 +125,7 @@ async function runClaude(env: NodeJS.ProcessEnv, reportsDir: string) {
       const runDir = runtime.active()?.dir ?? storageDir;
       const evidence = reportRunEvidence(runDir, p.order);
       report["questions"] = evidence.questions;
+      report["sanitizedModelProposals"] = evidence.proposals;
       report["usage"] = evidence.usage;
       report["reservedBudget"] = evidence.reservation;
       report["molds"] = evidence.molds;
@@ -205,7 +215,7 @@ async function runGemini(env: NodeJS.ProcessEnv) {
   }
 }
 
-async function runOpenRouter(env: NodeJS.ProcessEnv) {
+async function runOpenRouter(env: NodeJS.ProcessEnv, sharedBudget: IntegrationBudget) {
   const settings = openRouterSettings(env);
   const { runsDir } = integrationDirs(env);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -231,7 +241,9 @@ async function runOpenRouter(env: NodeJS.ProcessEnv) {
       fictionalLibraryOrder(p.order.world),
     );
     const client = new OpenRouterClient(
-      { apiKey: settings.apiKey, model: settings.model, maxRequests: settings.maxRequests }, adapter,
+      { apiKey: settings.apiKey, model: settings.model, maxRequests: settings.maxRequests, requestCeilingUsd: settings.requestCeilingUsd }, adapter,
+      fetch,
+      sharedBudget,
     );
     const first = await client.run(discoveryInstruction);
     report.sessions["discovery"] = first;
@@ -269,6 +281,7 @@ async function main() {
   const geminiEnabled = env.GEMINI_CLIENT_ENABLED === "true";
   const openrouterEnabled = env.OPENROUTER_CLIENT_ENABLED === "true";
   if (geminiEnabled && openrouterEnabled) throw Error("Enable only one external MCP model client at a time");
+  if (geminiEnabled) throw Error("Gemini calls are not enabled in the shared USD 50 integration ledger; use the configured OpenRouter external client");
   if (!claudeEnabled && !geminiEnabled && !openrouterEnabled) {
     console.log(
       JSON.stringify({
@@ -287,12 +300,20 @@ async function main() {
     gemini: { enabled: geminiEnabled },
     openrouter: { enabled: openrouterEnabled },
   };
+  const sharedBudget = integrationBudget(env);
+  if (!stdin.isTTY || !stdout.isTTY) throw Error("Paid provider smoke tests require an interactive confirmation; use integration:end-to-end for the complete run");
+  const rl = readline.createInterface({ input: stdin, output: stdout });
+  let answer = "";
+  try { answer = await rl.question(`This smoke test uses the persistent shared model ledger, with a hard combined USD 50 maximum. Current reservations: ${JSON.stringify(sharedBudget.snapshot().reservedUsd)}. Type exactly RUN MODEL SMOKE USD 50 to continue:\n> `); }
+  finally { rl.close(); }
+  if (answer.trim() !== "RUN MODEL SMOKE USD 50") throw Error("Paid smoke-test confirmation did not match; no request dispatched");
+  output["budget"] = { initial: sharedBudget.snapshot() };
   if (claudeEnabled) {
     if (env.MODEL_PROVIDER?.trim() !== "anthropic")
       throw Error("MODEL_PROVIDER=anthropic is required for the Claude integration run");
     const budget = budgetSettings(env);
     output["budget"] = budget;
-    const { report, reportFile } = await runClaude(env, integrationDirs(env).reportsDir);
+    const { report, reportFile } = await runClaude(env, integrationDirs(env).reportsDir, sharedBudget);
     output.claude = { enabled: true, status: report.status, reportFile, diagnostics: report.failureDiagnostics };
   }
   if (geminiEnabled) {
@@ -307,7 +328,7 @@ async function main() {
     };
   }
   if (openrouterEnabled) {
-    const report = await runOpenRouter(env);
+    const report = await runOpenRouter(env, sharedBudget);
     const sessions = report.sessions as Record<string, { completed?: boolean }>;
     output.openrouter = {
       enabled: true,
@@ -317,6 +338,7 @@ async function main() {
     };
   }
   output["completedAt"] = new Date().toISOString();
+  output["budget"] = { initial: (output.budget as Record<string, unknown>).initial, final: sharedBudget.snapshot() };
   console.log(JSON.stringify(output, null, 2));
 }
 

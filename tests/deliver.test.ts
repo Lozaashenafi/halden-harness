@@ -208,7 +208,7 @@ test("deliver returns the contract output through MCP", async () => {
   }
 });
 
-test("same request_id returns the first result and does not call the handler twice", async () => {
+test("same request_id replays only identical input and rejects a conflicting HTTP delivery", async () => {
   const dir = makeTempDir();
   let calls = 0;
   const deliveryManager = new DeliveryManager({
@@ -223,21 +223,17 @@ test("same request_id returns the first result and does not call the handler twi
 
   try {
     const first = await callDeliver(client, validDelivery());
-    const second = await callDeliver(
-      client,
-      validDelivery({
-        product_id: "other-product",
-        kind: "schedule.daily",
-        payload: { different: true },
-      }),
-    );
+    const replay = await callDeliver(client, validDelivery());
+    const conflict = await callDeliver(client, validDelivery({ product_id: "other-product", kind: "schedule.daily", payload: { different: true } }));
 
     assert.deepEqual(first, {
       request_id: "request-1",
       status: "deferred",
       summary: "Waiting for approval.",
     });
-    assert.deepEqual(second, first);
+    assert.deepEqual(replay, first);
+    assert.equal(conflict.status, "rejected");
+    assert.match(conflict.summary ?? "", /Conflicting request_id/);
     assert.equal(calls, 1);
   } finally {
     await client.close();
@@ -300,7 +296,7 @@ test("deliver truncates summary to 2000 characters", async () => {
   }
 });
 
-test("deliver result persists across manager restarts", async () => {
+test("identical delivery replay persists across restarts and conflicting IDs reject", async () => {
   const dir = makeTempDir();
   const firstManager = new DeliveryManager({
     storageDir: dir,
@@ -321,7 +317,8 @@ test("deliver result persists across manager restarts", async () => {
         return { status: "handled", served_by_version: "2.0.0" };
       },
     });
-    const second = await secondManager.deliver(
+    const second = await secondManager.deliver(validDelivery({ payload: { message: "I want a refund.", ticket_id: "T-1" } }));
+    const conflict = await secondManager.deliver(
       validDelivery({ request_id: "request-1", payload: { changed: true } }),
     );
 
@@ -331,10 +328,33 @@ test("deliver result persists across manager restarts", async () => {
       served_by_version: "1.0.0",
     });
     assert.deepEqual(second, first);
+    assert.equal(conflict.status, "rejected");
+    assert.match(conflict.summary ?? "", /Conflicting request_id/);
     assert.equal(restartCalls, 0);
   } finally {
     removeTempDir(dir);
   }
+});
+
+test("legacy delivery rows without canonical fingerprints reject reuse conservatively", async () => {
+  const dir = makeTempDir();
+  const now = new Date().toISOString();
+  fs.writeFileSync(path.join(dir, "deliveries.json"), JSON.stringify({
+    version: 2,
+    deliveries: [{
+      result: { request_id: "request-1", status: "handled" },
+      product_id: "order-1", kind: "ticket.created", virtual_now: "2026-12-14T08:00:00.000Z",
+      created_at: now, updated_at: now,
+    }],
+  }));
+  let calls = 0;
+  const manager = new DeliveryManager({ storageDir: dir, handler: async () => { calls++; return { status: "handled" }; } });
+  try {
+    const replay = await manager.deliver(validDelivery());
+    assert.equal(replay.status, "rejected");
+    assert.match(replay.summary ?? "", /unverifiable legacy request/);
+    assert.equal(calls, 0);
+  } finally { removeTempDir(dir); }
 });
 
 test("deliver rejects when no live handler is configured", async () => {

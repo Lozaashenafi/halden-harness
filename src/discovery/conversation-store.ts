@@ -105,6 +105,13 @@ export type Evidence = z.infer<typeof record>;
 const log = identity.extend({
   conflicts: z.array(conflict).default([]),
   records: z.array(record).max(60),
+  proposals: z.array(z.strictObject({
+    stage: z.enum(["discovery", "planning"]),
+    model: text,
+    time: z.iso.datetime(),
+    output: z.unknown(),
+    diagnostic: text.optional(),
+  })).max(124).default([]),
   calls: z
     .array(
       metadata.extend({
@@ -133,7 +140,7 @@ export class ConversationStore {
     this.file = path.join(this.root, hash(ids.productId), hash(ids.orderId) + ".json");
     const raw = fs.existsSync(this.file)
       ? JSON.parse(fs.readFileSync(this.file, "utf8"))
-      : { ...ids, records: [], calls: [] };
+      : { ...ids, records: [], proposals: [], calls: [] };
     let migrated = false;
     if (Array.isArray(raw.conflicts))
       raw.conflicts = raw.conflicts.map((entry: unknown, index: number) => {
@@ -163,6 +170,24 @@ export class ConversationStore {
   }
   save() {
     write(this.file, log.parse(this.data));
+  }
+  /** Persist only the order-sanitized model response for local diagnosis. */
+  recordSanitizedProposal(stage: "discovery" | "planning", model: string, output: unknown) {
+    let safe = output;
+    let serialized: string;
+    try { serialized = JSON.stringify(output) ?? ""; } catch { serialized = ""; }
+    if (!serialized || Buffer.byteLength(serialized) > 65536)
+      safe = { diagnostic: "proposal omitted because it exceeded the local evidence size limit" };
+    const index = this.data.proposals.length;
+    if (index >= 124) throw new ModelFailure("budget");
+    this.data.proposals.push({ stage, model, time: new Date().toISOString(), output: safe });
+    this.save();
+    return index;
+  }
+  diagnoseProposal(index: number | undefined, diagnostic: string) {
+    if (index === undefined || !this.data.proposals[index]) return;
+    this.data.proposals[index]!.diagnostic = diagnostic.slice(0, 4000);
+    this.save();
   }
   reserve(q: z.infer<typeof question>, model: string, role?: string) {
     const sequence = this.data.records.length + 1;

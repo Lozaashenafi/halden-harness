@@ -8,9 +8,71 @@ import { ConversationStore, write } from "../src/discovery/conversation-store.js
 import { MoldStore } from "../src/mold/store.js";
 import type { OrderInput } from "../src/types/order.js";
 import type { Provider } from "../src/models/provider.js";
+import type { Options } from "../src/discovery/engine.js";
+import { IntegrationBudget } from "../src/models/integration-budget.js";
 
 export const expectedOwner = "Lozaashenafi";
 export const initialBudgetUsd = "3.00";
+export const combinedBudgetLimits = { totalUsd: "50.00", internalUsd: "40.00", externalUsd: "10.00" };
+
+function legacyReservations() {
+  // Spend accounting is deliberately pinned to the repository's stable ledger
+  // root; changing an evidence/report directory must not reset the allowance.
+  const dataDir = path.resolve("data/integration");
+  const runsDir = path.join(dataDir, "runs");
+  const reportsDir = path.join(dataDir, "reports");
+  let internalMicros = 0n;
+  const visit = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else if (entry.name === "reservations.json") {
+        try {
+          const row = JSON.parse(fs.readFileSync(file, "utf8"));
+          if (row.mode === "local" && /^\d+$/.test(String(row.reserved))) internalMicros += BigInt(row.reserved);
+        } catch { throw Error("Unable to account for an existing local model reservation"); }
+      }
+    }
+  };
+  visit(runsDir);
+  // Older external-client runs predate a shared dollar ledger. Count each prior
+  // request at the new enforced ceiling; this is conservative and is explicitly
+  // a reservation, not a claim about historical actual spend.
+  let externalMicros = 0n;
+  const countUnknown = (file: string, value: any) => {
+    const sessions = file.includes("e2e-")
+      ? [value?.externalOrderSession, value?.externalDeliverySession]
+      : [value];
+    for (const session of sessions) {
+      if (!session || (session.client !== "openrouter-external-test-client" && !file.includes("e2e-"))) continue;
+      const usage = Array.isArray(session.usage) ? session.usage : [];
+      if (usage.length) {
+        for (const item of usage) {
+          const cost = item && typeof item === "object" ? (item as any).cost : undefined;
+          if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) externalMicros += BigInt(Math.ceil(cost * 1_000_000));
+          else externalMicros += 130_000n;
+        }
+      } else if (Number.isSafeInteger(session.requests) && session.requests > 0) {
+        externalMicros += BigInt(session.requests) * 130_000n;
+      }
+    }
+  };
+  if (fs.existsSync(reportsDir)) for (const name of fs.readdirSync(reportsDir)) {
+    if (!/^e2e-|^openrouter-/.test(name)) continue;
+    const file = path.join(reportsDir, name);
+    try { countUnknown(file, JSON.parse(fs.readFileSync(file, "utf8"))); }
+    catch { throw Error("Unable to account for a prior external model request"); }
+  }
+  const usd = (v: bigint) => `${v / 1_000_000n}.${String(v % 1_000_000n).padStart(6, "0")}`;
+  return { internal: usd(internalMicros), external: usd(externalMicros), source: dataDir };
+}
+
+export function integrationBudget(env: NodeJS.ProcessEnv = process.env) {
+  const stableDataDir = path.resolve("data/integration");
+  const legacy = legacyReservations();
+  return new IntegrationBudget(path.join(stableDataDir, "combined-model-budget.json"), combinedBudgetLimits, legacy);
+}
 
 export function integrationDirs(env: NodeJS.ProcessEnv = process.env) {
   const dataDir = path.resolve(env.INTEGRATION_DATA_DIR || "data/integration");
@@ -78,12 +140,13 @@ export function openLibraryRuntime(
   options: {
     local: Awaited<ReturnType<typeof libraryFixture>>["local"];
     provider?: Provider;
+    discovery?: Options;
   },
 ) {
   return createProductionRuntime({
     storageDir,
     local: options.local,
-    discovery: options.provider ? { provider: options.provider } : undefined,
+    discovery: options.discovery ?? (options.provider ? { provider: options.provider } : undefined),
     examination: holdouts("library"),
   });
 }
@@ -97,6 +160,7 @@ export function reportRunEvidence(storageDir: string, order: OrderInput) {
     : undefined;
   return {
     questions: log.data.records,
+    proposals: log.data.proposals,
     usage: log.data.calls,
     reservation,
     molds: history,

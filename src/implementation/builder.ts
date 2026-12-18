@@ -252,6 +252,7 @@ export async function build(
     let feedback: string | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       check();
+      let proposalIndex: number | undefined;
       const receipt = log.charge(
         String(clean(provider.model)),
         opts.callLimit ?? Number(process.env.DISCOVERY_MODEL_CALLS ?? 124),
@@ -274,6 +275,13 @@ export async function build(
           },
         });
         log.recordUsage(receipt, clean(result.meta ?? {}));
+        proposalIndex = log.recordSanitizedProposal(
+          "planning",
+          String(clean(provider.model)),
+          result.output === null && result.meta?.outputPreview
+            ? { outputParse: result.meta.outputParse, preview: clean(result.meta.outputPreview) }
+            : clean(result.output),
+        );
         check();
         if (
           Buffer.byteLength(JSON.stringify(result.output)) > 65536 ||
@@ -288,9 +296,13 @@ export async function build(
         a = validatePlan(m, proposal, local.policy);
         break;
       } catch (e) {
+        const diagnostic = e instanceof z.ZodError
+          ? e.issues.slice(0, 8).map((issue) => `${issue.path.join(".") || "<root>"} (${issue.code})`).join(", ")
+          : e instanceof Error ? String(clean(e.message)).slice(0, 1000) : "invalid plan";
+        log.diagnoseProposal(proposalIndex, "planning validation: " + diagnostic);
         if ((e instanceof ModelFailure && e.code !== "invalid") || attempt) throw e;
         feedback =
-          "Correct the invalid plan. Check required fields, exact service bindings, rule coverage and approval ordering.";
+          "Correct the invalid plan. Check required fields, exact service bindings, rule coverage and approval ordering. Validation details: " + diagnostic;
       }
     }
     if (!a) throw Error("No plan");

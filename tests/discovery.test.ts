@@ -61,6 +61,82 @@ test("real tools/list, dynamic people and adaptive evidence determine rules", as
   }
 });
 
+test("offline ScriptedProvider replay reports exact rule and evidence validation failures", async (t) => {
+  const scenarios = [
+    {
+      name: "mismatched requirement label",
+      change: (proposal: any) => (proposal.rules[0].requirement = "Unsupported aggregate label"),
+      expected: /Unrelated evidence for rule S1/,
+    },
+    {
+      name: "confirmed action not supported verbatim",
+      change: (proposal: any) => (proposal.rules[0].action = "Perform an inferred safety workflow"),
+      expected: /Confirmation needs a verbatim action for rule S1/,
+    },
+    {
+      name: "service name absent from discovered contracts",
+      change: (proposal: any) => (proposal.spec.services[0].name = "unlisted_service"),
+      expected: /Unknown service contract name: unlisted_service/,
+    },
+  ];
+  for (const scenario of scenarios) {
+    const p = await setup(t);
+    await assert.rejects(
+      p.run((input: any) => {
+        const result: any = script(input);
+        if (result.kind === "finish") scenario.change(result);
+        return result;
+      }),
+      (error: unknown) => {
+        assert.match(String(error), scenario.expected);
+        return true;
+      },
+      scenario.name,
+    );
+    assert.equal(p.log().data.records.length, 2, "the answered discovery evidence remains persisted");
+    assert.equal(p.log().data.calls.length, 4, "one failed proposal and one bounded repair are recorded");
+    assert.equal(p.log().data.proposals.length, 4, "question, finish, and bounded-repair proposals are retained");
+    assert.match(p.log().data.proposals.at(-1)?.diagnostic ?? "", scenario.expected);
+  }
+});
+
+test("persisted model proposal is sanitized and retains an actionable validation reason", async (t) => {
+  const p = await setup(t);
+  const secret = "sk-ant-" + "z".repeat(40);
+  await assert.rejects(p.run((input: any) => {
+    const result: any = script(input);
+    if (result.kind === "finish") {
+      result.rules[0].requirement = "Unsupported aggregate label";
+      result.api_key = secret;
+    }
+    return result;
+  }), /Unrelated evidence for rule S1/);
+  const proposalLog = p.log().data.proposals;
+  assert.equal(proposalLog.length, 4);
+  assert.match(proposalLog.at(-1)!.diagnostic ?? "", /Unrelated evidence for rule S1/);
+  assert.doesNotMatch(JSON.stringify(proposalLog), new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(proposalLog), /api_key/i);
+});
+
+test("discovery receives only the nonsecret trusted implementation contract needed for alignment", async (t) => {
+  const p = await setup(t);
+  const implementationContract = {
+    requirements: { "Reserve or enqueue": "B1" },
+    constraints: ["Stock cannot be negative"],
+    deliveries: { "copy.request": { type: "object" } },
+    schedules: {},
+    approvals: {},
+    escalations: {},
+  };
+  const prompts: any[] = [];
+  await p.run((input: any) => {
+    prompts.push(structuredClone(input));
+    return script(input);
+  }, { implementationContract });
+  assert.deepEqual(prompts[0].implementationContract, implementationContract);
+  assert.doesNotMatch(JSON.stringify(prompts[0].implementationContract), /guard|token|secret|credential/i);
+});
+
 for (const [name, fn] of Object.entries({
   "unknown persona": () => ask("none", "issue", "Which?"),
   "501 characters": () => ask("watch-9", "issue", "x".repeat(501)),

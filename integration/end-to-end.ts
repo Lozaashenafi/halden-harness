@@ -6,7 +6,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import readline from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { configuredProvider } from "../src/models/configured.js";
+import { anthropicSettings } from "../src/models/anthropic.js";
 import { budgetSettings } from "../src/models/budget.js";
+import { BudgetedProvider, IntegrationBudget } from "../src/models/integration-budget.js";
 import { openRouterSettings } from "../clients/openrouter/configuration.js";
 import { OpenRouterClient, type OpenRouterStep } from "../clients/openrouter/model-client.js";
 import { HarnessMcpAdapter } from "../clients/gemini/mcp-client.js";
@@ -15,6 +17,7 @@ import { MoldStore } from "../src/mold/store.js";
 import { hash } from "../src/discovery/conversation-store.js";
 import { authorizePublication } from "./authorize.js";
 import { publishIntegration } from "./publish.js";
+import { verifyPublishingAccount } from "./publish.js";
 import { preflight } from "./preflight.js";
 import {
   integrationDirs,
@@ -22,6 +25,7 @@ import {
   openLibraryRuntime,
   reportRunEvidence,
   saveReport,
+  integrationBudget,
 } from "./common.js";
 
 type Obj = Record<string, unknown>;
@@ -54,9 +58,36 @@ function assertRequiredConfiguration(env: NodeJS.ProcessEnv) {
     throw Error("A bounded local model budget and maximum request ceiling are required");
   const provider = configuredProvider(env);
   if (!provider.metered || !provider.model) throw Error("A metered Anthropic provider is required");
+  if (provider.model !== "claude-sonnet-5-5" || anthropicSettings(env).maxOutputTokens < 32768)
+    throw Error("This run requires verified Claude Sonnet 5.5 pricing and MODEL_MAX_OUTPUT_TOKENS=32768");
+  if (Number(budget.budget) > 40 || Number(budget.ceiling) < 0.95 || Number(budget.ceiling) > 1)
+    throw Error("Internal run budget must be at most USD 40 and request ceiling must be USD 0.95–1.00");
   const client = openRouterSettings(env);
   if (!client.enabled) throw Error("Set OPENROUTER_CLIENT_ENABLED=true explicitly");
+  if (client.model !== "deepseek/deepseek-v4.1-flash-1214" || client.maxRequests > 12 || Number(client.requestCeilingUsd) < 0.13)
+    throw Error("External test requires the reviewed OpenRouter model, at most 12 requests, and a USD 0.13 request ceiling");
+  if (env.GITHUB_PUBLISH_ENABLED !== "true") throw Error("Set GITHUB_PUBLISH_ENABLED=true explicitly for the gated publication stage");
+  const destination = `${env.GITHUB_OWNER?.trim() ?? ""}/${env.GITHUB_REPOSITORY?.trim() ?? ""}`;
+  if (destination !== "Lozaashenafi/harness-library-e2e-test")
+    throw Error("The end-to-end destination must be Lozaashenafi/harness-library-e2e-test");
+  if (env.GITHUB_VISIBILITY !== "private") throw Error("The end-to-end repository must be private");
+  if (env.PUBLISH_APPROVE_DESTINATION !== destination)
+    throw Error("PUBLISH_APPROVE_DESTINATION must match the exact end-to-end destination");
   return { budget, provider, client };
+}
+
+async function confirmPaidRun(destination: string, budget: IntegrationBudget) {
+  if (!stdin.isTTY || !stdout.isTTY) throw Error("Paid end-to-end run requires an interactive terminal confirmation");
+  const current = budget.snapshot();
+  const confirmation = `RUN E2E USD 50 ${destination}`;
+  const rl = readline.createInterface({ input: stdin, output: stdout });
+  let answer = "";
+  try {
+    answer = await rl.question(
+      `\nThis starts real Claude and OpenRouter API requests, within a combined USD 50 maximum (internal USD 40, external USD 10). This is a ceiling, not a target. It also checks the authenticated GitHub account read-only; it will not create a repository. Reservations already recorded: ${JSON.stringify(current.reservedUsd)}.\nDestination, if later separately approved: ${destination} (private).\nType exactly:\n${confirmation}\n> `,
+    );
+  } finally { rl.close(); }
+  if (answer.trim() !== confirmation) throw Error("Paid-run confirmation did not match; no external request was made");
 }
 
 async function waitForExplicitPublicationApproval(
@@ -153,9 +184,28 @@ async function resumePublication(env: NodeJS.ProcessEnv) {
   return approval.status === "published" ? 0 : approval.status === "awaiting_operator_approval" ? 0 : 1;
 }
 
+function acquireRunLock(env: NodeJS.ProcessEnv) {
+  const lockFile = path.join(integrationDirs(env).dataDir, "end-to-end.lock");
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+  let fd: number;
+  try { fd = fs.openSync(lockFile, "wx", 0o600); }
+  catch { throw Error("Another end-to-end run or an unresolved prior run is present; inspect data/integration/end-to-end.lock before retrying"); }
+  fs.writeSync(fd, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + "\n");
+  fs.closeSync(fd);
+  return () => fs.unlinkSync(lockFile);
+}
+
 export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
   if (process.argv.includes("--resume-publish")) return resumePublication(env);
+  const releaseLock = acquireRunLock(env);
+  try { return await runFreshEndToEnd(env); }
+  finally { releaseLock(); }
+}
+
+async function runFreshEndToEnd(env: NodeJS.ProcessEnv) {
   const { budget, provider, client: settings } = assertRequiredConfiguration(env);
+  const combinedBudget = integrationBudget(env);
+  await confirmPaidRun("Lozaashenafi/harness-library-e2e-test", combinedBudget);
   const baseDirs = integrationDirs(env);
   const integrationEnv = {
     ...env,
@@ -180,7 +230,8 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     client_name: "Cedar Library",
     request_text: "Fulfil fictional book reservations with safe inventory and duplicate handling.",
   } as const;
-  const runtime = openLibraryRuntime(storageDir, { local: p.local, provider });
+  const budgetedProvider = new BudgetedProvider(provider, combinedBudget, budget.ceiling, anthropicSettings(env).maxOutputTokens);
+  const runtime = openLibraryRuntime(storageDir, { local: p.local, provider: budgetedProvider });
   const signingSecret = "whsec_" + randomBytes(32).toString("base64");
   const server = createHttpServer({
     host: "127.0.0.1",
@@ -196,14 +247,25 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     status: "running",
     identities: { runId, productId, executableVersion: null },
     models: { internal: provider.model, externalClient: settings.model },
-    budget: { kind: budget.kind, budgetUsd: budget.budget, requestCeilingUsd: budget.ceiling },
+    budget: {
+      combined: { totalUsd: "50.00", internalUsd: "40.00", externalUsd: "10.00" },
+      perRequestCeilingsUsd: { internal: budget.ceiling, external: settings.requestCeilingUsd },
+      initialLedger: combinedBudget.snapshot(),
+    },
     requirements: "Claude performs discovery and executable planning. No scripted plan fallback is configured. OpenRouter only calls the loopback MCP adapter.",
-    externalOperations: { anthropicRequests: 0, openRouterRequests: 0, githubRequests: 0, githubMutations: 0 },
+    externalOperations: { anthropicDispatchReservations: 0, anthropicResponsesWithRequestId: 0, openRouterDispatches: 0, githubRequests: 0, githubMutations: 0 },
   };
   let serverListening = false;
   let fixtureClosed = false;
   let runtimeStopped = false;
+  let githubApiRequests = 0;
   try {
+    const githubAuth = await verifyPublishingAccount(env);
+    if (githubAuth.login !== "Lozaashenafi") throw Error("Authenticated GitHub account does not match the approved owner");
+    githubApiRequests = githubAuth.requests;
+    report["githubAuthentication"] = { authenticatedAccount: githubAuth.login, destination: githubAuth.destination, visibility: githubAuth.visibility, readOnlyRequests: githubAuth.requests };
+    (report["externalOperations"] as Record<string, unknown>).githubRequests = githubAuth.requests;
+    console.log("[PASS] Preflight, paid-run confirmation and read-only GitHub account check");
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     serverListening = true;
@@ -221,8 +283,10 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     // this pre-bound order, and inspect its status.
     adapter.restrictTools(["describe", "submit_order", "order_status"]);
     const external = new OpenRouterClient(
-      { apiKey: settings.apiKey, model: settings.model, maxRequests: settings.maxRequests },
+      { apiKey: settings.apiKey, model: settings.model, maxRequests: settings.maxRequests, requestCeilingUsd: settings.requestCeilingUsd },
       adapter,
+      fetch,
+      combinedBudget,
     );
     const first = await external.run(
       `The permitted MCP tool list is already discovered. Do not call describe. Submit the one pre-bound fictional order; do not invent or alter fields. Poll order_status once for order_id ${orderId}, then stop while the host completes discovery and build. Do not attempt delivery before the order is locally verified. Shared run_id: ${runId}.`,
@@ -236,6 +300,7 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
       (s) => s.call.name === "order_status" && obj(s.call.args)?.order_id === orderId,
     );
     if (!clientPoll?.result.ok) throw Error("OpenRouter did not poll the submitted order status");
+    console.log("[PASS] External client submitted order and polled status");
     await runtime.active()?.orders.waitForIdle();
     const status = runtime.orderManager.getOrderStatus(orderId);
     report["orderStatus"] = status;
@@ -244,9 +309,11 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     const moldHistory = new MoldStore(active.dir, order).history();
     const mold = moldHistory.find((entry) => entry.orderId === orderId);
     if (!mold) throw Error("Claude did not compile and persist a mold");
+    console.log("[PASS] Claude discovery and mold compilation");
     report["mold"] = mold;
     if (!/Locally verified candidate/.test(status?.note ?? ""))
       throw Error("Claude candidate did not pass build and development verification: " + (status?.note ?? status?.state ?? "unknown"));
+    console.log("[PASS] Claude executable planning and development verification");
     const version = mold.version;
     report["identities"] = { runId, productId, executableVersion: version };
     const { artifacts, engine } = active.implementation();
@@ -255,6 +322,7 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     const evidence = reportRunEvidence(active.dir, order);
     report["discovery"] = {
       questions: evidence.questions,
+      sanitizedModelProposals: evidence.proposals,
       providerUsage: evidence.usage,
       reservations: evidence.reservation,
       moldFingerprint: executable.manifest.moldFingerprint,
@@ -266,6 +334,7 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     const examination = await runtime.examineLocal(version);
     report["holdoutExamination"] = examination;
     if (!examination.assessment.passed) throw Error("Separate local holdout examination failed");
+    console.log("[PASS] Separate holdout examination");
     runtime.qualifyLocal(version);
     runtime.activateExaminedLocal(version, null);
     const nowActive = artifacts.active();
@@ -273,61 +342,80 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     report["localActivation"] = { status: "locally_active", version: nowActive };
 
     adapter.restrictTools(["describe", "order_status", "deliver"]);
-    const deliverySession = await external.run(
-      `Use only product_id ${productId}, which is the locally examined and active version ${version}. Submit two distinct fictional copy.request deliveries for the same ISBN "Fictional Title": request_id e2e-delivery-1 with reservation e2e-hold-1 and stock 2; request_id e2e-delivery-2 with reservation e2e-hold-2 and stock 1. Then resend the first delivery with the exact same request_id and exact same input to test replay. Use virtual_now 2026-01-02T12:00:00Z. Report tool results. Do not call submit_order.`,
-    );
-    report["externalDeliverySession"] = deliverySession;
-    report["externalOperations"] = {
-      anthropicRequests: evidence.usage.length,
-      openRouterRequests: first.requests + deliverySession.requests,
-      githubRequests: 0,
-      githubMutations: 0,
-    };
-    const deliveries = deliverySession.steps.filter((s) => s.call.name === "deliver");
-    const deliveryArgs = deliveries.map((s) => obj(s.call.args)).filter((v): v is Obj => !!v);
-    const deliveredIds = deliveryArgs.map((a) => a.request_id).filter((v): v is string => typeof v === "string");
     const expectedArgs = [
       { product_id: productId, kind: "copy.request", virtual_now: "2026-01-02T12:00:00Z", request_id: "e2e-delivery-1", payload: { isbn: "Fictional Title", reservation: "e2e-hold-1", stock: 2 } },
       { product_id: productId, kind: "copy.request", virtual_now: "2026-01-02T12:00:00Z", request_id: "e2e-delivery-2", payload: { isbn: "Fictional Title", reservation: "e2e-hold-2", stock: 1 } },
+      { product_id: productId, kind: "copy.request", virtual_now: "2026-01-02T12:00:00Z", request_id: "e2e-delivery-zero", payload: { isbn: "Fictional Title", reservation: "e2e-hold-zero", stock: 0 } },
+      { product_id: productId, kind: "copy.request", virtual_now: "2026-01-02T12:00:00Z", request_id: "e2e-delivery-negative", payload: { isbn: "Fictional Title", reservation: "e2e-hold-negative", stock: -1 } },
+      { product_id: productId, kind: "copy.request", virtual_now: "2026-01-02T12:00:00Z", request_id: "e2e-delivery-1", payload: { isbn: "Fictional Title", reservation: "e2e-hold-1", stock: 2 } },
+      { product_id: productId, kind: "copy.request", virtual_now: "2026-01-02T12:00:00Z", request_id: "e2e-delivery-1", payload: { isbn: "Fictional Title", reservation: "e2e-conflicting-hold", stock: 1 } },
     ];
-    if (deliveries.length < 3 || deliveries.length > 4) throw Error("OpenRouter did not perform two unique deliveries plus an identical replay");
-    for (const args of deliveryArgs) {
-      if (!expectedArgs.some((expected) => equal(args, expected)))
-        throw Error("OpenRouter delivery arguments did not match the exact fictional verification inputs");
-    }
-    if (!deliveredIds.includes("e2e-delivery-1") || !deliveredIds.includes("e2e-delivery-2") || new Set(deliveredIds).size !== 2)
-      throw Error("OpenRouter did not submit both expected request IDs and replay one duplicate");
-    const perId = new Map<string, Obj>();
-    for (const args of deliveryArgs) {
-      const id = String(args.request_id);
-      if (perId.has(id) && !equal(perId.get(id), args)) throw Error("Conflicting request ID reuse detected");
-      perId.set(id, args);
-    }
-    for (const step of deliveries) {
-      const result = stepResult(step);
-      if (!step.result.ok || result?.status !== "handled" || result.served_by_version !== version)
-        throw Error("Delivery response was not a handled response from the examined version");
-    }
+    const deliverySession = await external.run(
+      `Use only product_id ${productId} and the active examined version ${version}. Send exactly these six delivery tool calls in order, using virtual_now 2026-01-02T12:00:00Z: (1) request_id e2e-delivery-1, ISBN Fictional Title, reservation e2e-hold-1, stock 2; (2) e2e-delivery-2, reservation e2e-hold-2, stock 1; (3) e2e-delivery-zero, reservation e2e-hold-zero, stock 0; (4) e2e-delivery-negative, reservation e2e-hold-negative, stock -1; (5) replay e2e-delivery-1 with the exact same input as call 1; (6) reuse e2e-delivery-1 but change reservation to e2e-conflicting-hold and stock to 1. Use kind copy.request in all calls. Stop after these tool calls and summarize results. Do not call submit_order.`
+    );
+    report["externalDeliverySession"] = deliverySession;
+    const deliveries = deliverySession.steps.filter((s) => s.call.name === "deliver");
+    const deliveryArgs = deliveries.map((s) => obj(s.call.args)).filter((v): v is Obj => !!v);
+    if (deliveries.length !== expectedArgs.length || !equal(deliveryArgs, expectedArgs))
+      throw Error("OpenRouter did not send the six exact positive, zero, negative, replay and conflicting-ID deliveries");
+    const responseAt = (index: number) => stepResult(deliveries[index]!);
+    const positive1 = responseAt(0), positive2 = responseAt(1), zero = responseAt(2), negative = responseAt(3), replay = responseAt(4), conflict = responseAt(5);
+    for (const result of [positive1, positive2, zero, replay])
+      if (!result || result.served_by_version !== version || result.status !== "handled")
+        throw Error("A valid or identical replay delivery did not return handled from the examined version");
+    if (equal(negative, positive1) || negative?.status === "handled" || conflict?.status === "handled")
+      throw Error("Negative stock or conflicting request identity was incorrectly accepted");
+    if (!equal(positive1, replay)) throw Error("Identical delivery replay did not preserve the original response");
+
+    // Inject a malformed fictional service response for one final unique request.
+    p.faults.invalid = true;
+    let failureSession: Awaited<ReturnType<typeof external.run>>;
+    try {
+      failureSession = await external.run(
+        `Call deliver exactly once for product ${productId}, active version ${version}, kind copy.request, request_id e2e-service-failure, virtual_now 2026-01-02T12:00:00Z, payload {isbn: Fictional Title, reservation: e2e-hold-failure, stock: 1}. Report the returned result; do not retry or call another tool.`
+      );
+    } finally { p.faults.invalid = false; }
+    report["externalServiceFailureSession"] = failureSession;
+    const failureCall = failureSession.steps.find((s) => s.call.name === "deliver");
+    const failureResult = failureCall ? stepResult(failureCall) : undefined;
+    if (failureSession.steps.filter((s) => s.call.name === "deliver").length !== 1 || !failureCall || (failureResult?.status === "handled" && failureResult.served_by_version === version))
+      throw Error("Invalid service response produced a false successful delivery");
+    report["externalOperations"] = {
+      anthropicDispatchReservations: evidence.usage.length,
+      anthropicResponsesWithRequestId: evidence.usage.filter((row: any) => typeof row.requestId === "string").length,
+      openRouterDispatches: first.requests + deliverySession.requests + failureSession.requests,
+      githubRequests: githubApiRequests,
+      githubMutations: 0,
+    };
+
     const actualCalls = p.effects.slice();
-    if (actualCalls.length !== 2 || actualCalls.some(([name]) => name !== "book_hold"))
-      throw Error("Fictional service effects did not contain exactly one book_hold per unique delivery");
     const actualPairs = actualCalls.map(([name, args]) => [name, { isbn: args.isbn, reservation: args.reservation }]);
     const expectedPairs = [
       ["book_hold", { isbn: "Fictional Title", reservation: "e2e-hold-1" }],
       ["book_hold", { isbn: "Fictional Title", reservation: "e2e-hold-2" }],
+      ["queue_join", { isbn: "Fictional Title", reservation: "e2e-hold-zero" }],
+      ["book_hold", { isbn: "Fictional Title", reservation: "e2e-hold-failure" }],
     ];
-    if (!equal(actualPairs, expectedPairs)) throw Error("Observed fictional service calls or arguments differ from expected calls");
+    if (!equal(actualPairs, expectedPairs)) throw Error("Observed fictional service calls or arguments differ from expected order, including the no-call rejection cases");
     const stateFile = path.join(artifacts.root, "private-state.json");
     const state = engine.db.subjects[hash("Fictional Title")];
     if (!state || state.remaining !== 0 || !fs.existsSync(stateFile))
       throw Error("Expected durable library state transition was not observed");
     report["deliveryVerification"] = {
-      responses: deliveries.map((s) => ({ request_id: obj(s.call.args)?.request_id, result: stepResult(s) })),
+      responses: [
+        ...deliveries.map((s) => ({ request_id: obj(s.call.args)?.request_id, result: stepResult(s) })),
+        { request_id: "e2e-service-failure", result: failureResult },
+      ],
       serviceCalls: actualPairs,
       persistentState: { subject: "Fictional Title", remaining: state.remaining, stateFilePresent: true },
-      duplicateSuppressed: deliveries.length - new Set(deliveredIds).size === 1,
+      duplicateSuppressed: equal(positive1, replay),
+      conflictingIdRejected: conflict?.status !== "handled",
+      negativeInventoryRejected: negative?.status !== "handled",
+      zeroInventoryQueued: zero?.status === "handled",
+      invalidServiceResponseNotReportedAsSuccess: failureResult?.status !== "handled",
       executableVersion: version,
     };
+    console.log("[PASS] OpenRouter delivery behavior and persistent state verified");
 
     const pkg = await runtime.packageProduct(version);
     const verifiedPackage = runtime.verifyPackage(version);
@@ -339,6 +427,7 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
       verification: verifiedPackage.manifest.verification,
       secretScan: "passed by trusted package verifier",
     };
+    console.log("[PASS] Standalone package verification and secret scan");
     // Publication reopens the fictional service fixture to revalidate package
     // evidence. Release this fixture's fixed local port before those checks.
     if (serverListening) {
@@ -354,14 +443,16 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
       JSON.stringify({ status: "candidate_packaged", storageDir, runId, product: productId, version, packageFingerprint: pkg.manifest.fingerprint }, null, 2) + "\n",
       { mode: 0o600 },
     );
+    console.log("[WAITING] Exact package and private GitHub destination confirmation");
     report["publication"] = await waitForExplicitPublicationApproval(integrationEnv, pkg.manifest.fingerprint);
     const publicationStatus = obj(report["publication"])?.status;
     report["status"] = publicationStatus === "published" ? "remote_verified" : "candidate_packaged";
     const publication = obj(report["publication"]);
     report["externalOperations"] = {
-      anthropicRequests: evidence.usage.length,
-      openRouterRequests: first.requests + deliverySession.requests,
-      githubRequests: typeof publication?.githubApiRequests === "number" ? publication.githubApiRequests : 0,
+      anthropicDispatchReservations: evidence.usage.length,
+      anthropicResponsesWithRequestId: evidence.usage.filter((row: any) => typeof row.requestId === "string").length,
+      openRouterDispatches: first.requests + deliverySession.requests,
+      githubRequests: githubApiRequests + (typeof publication?.githubApiRequests === "number" ? publication.githubApiRequests : 0),
       githubOperations: publication?.githubOperations ?? [],
       githubMutations: publication?.githubMutations ?? [],
     };
@@ -370,6 +461,7 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
       report["remoteCommitSHA"] = publication?.commitSHA;
     }
     report["completedAt"] = new Date().toISOString();
+    (report["budget"] as Record<string, unknown>)["finalLedger"] = combinedBudget.snapshot();
     const reportFile = saveReport(`e2e-${stamp}`, report, env);
     report["reportFile"] = reportFile;
     console.log(JSON.stringify(report, null, 2));
@@ -379,14 +471,17 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
     report["failureDiagnostics"] = safeError(error);
     const orderSession = obj(report["externalOrderSession"]);
     const deliverySession = obj(report["externalDeliverySession"]);
-    let claudeRequests = 0;
+    let claudeReservations = 0;
+    let claudeResponses = 0;
     const activeOnFailure = runtime.active();
     if (activeOnFailure) {
       try {
         const evidence = reportRunEvidence(activeOnFailure.dir, order);
-        claudeRequests = evidence.usage.length;
+        claudeReservations = evidence.usage.length;
+        claudeResponses = evidence.usage.filter((row: any) => typeof row.requestId === "string").length;
         report["discoveryDiagnostics"] = {
           questions: evidence.questions,
+          sanitizedModelProposals: evidence.proposals,
           providerUsage: evidence.usage,
           reservations: evidence.reservation,
           molds: evidence.molds,
@@ -396,14 +491,16 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
       }
     }
     report["externalOperations"] = {
-      anthropicRequests: claudeRequests,
-      openRouterRequests:
+      anthropicDispatchReservations: claudeReservations,
+      anthropicResponsesWithRequestId: claudeResponses,
+      openRouterDispatches:
         (typeof orderSession?.requests === "number" ? orderSession.requests : 0) +
         (typeof deliverySession?.requests === "number" ? deliverySession.requests : 0),
-      githubRequests: 0,
+      githubRequests: githubApiRequests,
       githubMutations: 0,
     };
     report["completedAt"] = new Date().toISOString();
+    (report["budget"] as Record<string, unknown>)["finalLedger"] = combinedBudget.snapshot();
     const reportFile = saveReport(`e2e-${stamp}`, report, env);
     report["reportFile"] = reportFile;
     console.log(JSON.stringify(report, null, 2));

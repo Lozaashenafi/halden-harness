@@ -7,16 +7,16 @@ export function high(s: string) {
     s,
   );
 }
-const unique = (values: string[]) => {
-  if (new Set(values).size !== values.length) throw Error("Duplicate identity");
+const unique = (values: string[], field = "identity") => {
+  if (new Set(values).size !== values.length) throw Error(`Duplicate identity in ${field}`);
 };
 export function validate(value: unknown) {
   const m = mold.parse(value);
-  unique(m.rules.map((r) => r.id));
-  unique(m.evidence.map((r) => r.id));
-  unique(m.context.tools.map((t) => t.name));
-  unique(m.services.map((s) => s.name));
-  unique(m.decisions.map((d) => d.id));
+  unique(m.rules.map((r) => r.id), "rules[].id");
+  unique(m.evidence.map((r) => r.id), "evidence[].id");
+  unique(m.context.tools.map((t) => t.name), "context.tools[].name");
+  unique(m.services.map((s) => s.name), "services[].name");
+  unique(m.decisions.map((d) => d.id), "decisions[].id");
   for (const r of m.evidence)
     if (
       r.id !== evidenceId(r, r.sequence) ||
@@ -24,7 +24,7 @@ export function validate(value: unknown) {
       r.productId !== m.productId ||
       r.runId !== m.runId
     )
-      throw Error("Invalid record identity");
+      throw Error(`Invalid evidence identity at evidence[${r.sequence}]`);
   const lookup = (id: string) => {
     if (id === "request:" + m.orderId && m.parent) return { answer: m.request, requirement: "" };
     const row = m.evidence.find((r) => r.id === id);
@@ -34,7 +34,7 @@ export function validate(value: unknown) {
       row.productId !== m.productId ||
       row.outcome !== "answered"
     )
-      throw Error("Missing evidence");
+      throw Error(`Missing or unanswered evidence reference: ${id}`);
     return row;
   };
   for (const d of [...m.rules, ...m.decisions, ...m.changes, m.specification])
@@ -48,7 +48,9 @@ export function validate(value: unknown) {
           (s.answer === m.request && m.request.includes(r.requirement)),
       )
     )
-      throw Error("Unrelated evidence");
+      throw Error(
+        `Unrelated evidence for rule ${r.id}: requirement must match a cited answered record`,
+      );
     if (
       r.source === "confirmed" &&
       !sources.some(
@@ -58,10 +60,11 @@ export function validate(value: unknown) {
           !/^\[(redacted|untrusted instruction removed)\]$/.test(r.action),
       )
     )
-      throw Error("Confirmation needs a verbatim action");
+      throw Error(`Confirmation needs a verbatim action for rule ${r.id}`);
   }
   for (const e of m.specification.verification.examples)
-    if (!lookup(e.evidence).answer?.includes(e.example)) throw Error("Unsupported example");
+    if (!lookup(e.evidence).answer?.includes(e.example))
+      throw Error(`Unsupported verification example at specification.verification.examples`);
   for (const s of m.services) {
     const tool = m.context.tools.find((t) => t.name === s.name);
     if (
@@ -69,7 +72,7 @@ export function validate(value: unknown) {
       JSON.stringify(tool.inputSchema) !== JSON.stringify(s.inputSchema) ||
       JSON.stringify(tool.outputSchema) !== JSON.stringify(s.outputSchema)
     )
-      throw Error("Unknown service");
+      throw Error(`Unknown or mismatched service contract: ${s.name}`);
   }
   if (
     m.completeness.defaults.some(
@@ -104,7 +107,7 @@ export function compile(
   const evidence = [...(parent?.evidence ?? []), ...records];
   const rules = new Map(parent?.rules.map((r) => [r.id, r]));
   const changes: Mold["changes"] = [];
-  unique([...a.rules, ...a.remove].map((r) => r.id));
+  unique([...a.rules, ...a.remove].map((r) => r.id), "proposal.rules[].id/remove[].id");
   const delta: Array<Analysis["rules"][number] | Analysis["remove"][number]> = [
     ...a.rules,
     ...a.remove,
@@ -214,7 +217,7 @@ export function compile(
   }
   const services = specification.services.map((s) => {
     const t = context.tools.find((t) => t.name === s.name);
-    if (!t) throw Error("Unknown service");
+    if (!t) throw Error(`Unknown service contract name: ${s.name}`);
     return { ...s, inputSchema: t.inputSchema, outputSchema: t.outputSchema };
   });
   const defaults = gaps.filter((g) => g.selectedDefault);

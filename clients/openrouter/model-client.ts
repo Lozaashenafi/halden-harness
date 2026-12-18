@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HarnessMcpAdapter, type McpTool, type ToolResult } from "../gemini/mcp-client.js";
+import type { IntegrationBudget } from "../../src/models/integration-budget.js";
 
 export type OpenRouterStep = { call: { name: string; args: unknown }; result: ToolResult };
 export type OpenRouterReport = {
@@ -90,9 +91,10 @@ const responseSchema = z.object({
 export class OpenRouterClient {
   #requestsUsed = 0;
   constructor(
-    private settings: { apiKey: string; model: string; maxRequests: number },
+    private settings: { apiKey: string; model: string; maxRequests: number; requestCeilingUsd?: string },
     private adapter: HarnessMcpAdapter,
     private send: typeof fetch = fetch,
+    private budget?: IntegrationBudget,
   ) {
     if (!settings.apiKey.trim() || /\s/.test(settings.apiKey)) throw new Error("OpenRouter API key unavailable");
     if (!settings.model.trim()) throw new Error("OpenRouter model unavailable");
@@ -112,6 +114,24 @@ export class OpenRouterClient {
     try { declarations = tools.map(declaration); } catch { report.errors.push("Unsupported MCP tool schema"); return report; }
 
     while (this.#requestsUsed < this.settings.maxRequests) {
+      const requestBody = JSON.stringify({ model: this.settings.model, messages, tools: declarations, tool_choice: "auto", parallel_tool_calls: false, max_tokens: 1024, temperature: 0 });
+      if (Buffer.byteLength(requestBody) > 256 * 1024) { report.errors.push("OpenRouter request exceeded configured payload limit"); break; }
+      let reservation: string | undefined;
+      try {
+        const ceiling = this.settings.requestCeilingUsd;
+        if (this.budget) {
+          if (!ceiling) throw new Error("OpenRouter request ceiling unavailable");
+          if (this.settings.model !== "deepseek/deepseek-v4.1-flash-1214")
+            throw new Error("No verified OpenRouter pricing bound for the configured model");
+          // OpenRouter's current model page lists provider rates up to $0.375/M
+          // input and $1.50/M output. Reserve against those maxima (not weighted
+          // averages), with 20% plus $0.002 allowance for framing/rounding.
+          const raw = (Buffer.byteLength(requestBody) * 0.375 + 1024 * 1.5) / 1_000_000;
+          const bounded = (Math.ceil((raw * 1.2 + 0.002) * 1_000_000) / 1_000_000).toFixed(6);
+          if (Number(bounded) > Number(ceiling)) throw new Error("OpenRouter request exceeds its configured maximum-cost ceiling");
+          reservation = this.budget.reserve("external", bounded, this.settings.model, "external-mcp-client");
+        }
+      } catch { report.errors.push("Combined model budget exhausted; OpenRouter request was not dispatched"); break; }
       this.#requestsUsed++;
       report.requests++;
       let response: Response;
@@ -119,7 +139,7 @@ export class OpenRouterClient {
         response = await this.send(endpoint, {
           method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),
           headers: { "content-type": "application/json", authorization: `Bearer ${this.settings.apiKey}` },
-          body: JSON.stringify({ model: this.settings.model, messages, tools: declarations, tool_choice: "auto", parallel_tool_calls: false, max_tokens: 1024, temperature: 0 }),
+          body: requestBody,
         });
       } catch { report.errors.push("OpenRouter transport request failed"); break; }
       if (!response.ok) {
@@ -131,7 +151,20 @@ export class OpenRouterClient {
       }
       let parsed: z.infer<typeof responseSchema>;
       try { parsed = responseSchema.parse(await response.json()); } catch { report.errors.push("Invalid OpenRouter API response"); break; }
-      if (parsed.usage !== undefined) report.usage.push(parsed.usage);
+      if (parsed.usage !== undefined) {
+        report.usage.push(parsed.usage);
+        const usage = parsed.usage && typeof parsed.usage === "object" ? parsed.usage as Record<string, unknown> : {};
+        const costValue = typeof usage.cost === "number" ? usage.cost : typeof usage.cost === "string" && /^\d+(?:\.\d+)?$/.test(usage.cost) ? Number(usage.cost) : undefined;
+        if (reservation && this.budget) {
+          try {
+            this.budget.record(reservation, {
+              ...(costValue === undefined ? {} : { costUsd: costValue }),
+              ...(typeof usage.prompt_tokens === "number" ? { inputTokens: usage.prompt_tokens } : {}),
+              ...(typeof usage.completion_tokens === "number" ? { outputTokens: usage.completion_tokens } : {}),
+            });
+          } catch { report.errors.push("Provider-reported cost exceeded request ceiling; further requests blocked"); break; }
+        }
+      }
       const message = parsed.choices?.[0]?.message;
       if (!message) { report.errors.push("OpenRouter returned no candidate"); break; }
       const calls = message.tool_calls ?? [];

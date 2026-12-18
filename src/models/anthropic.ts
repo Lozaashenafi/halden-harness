@@ -5,7 +5,9 @@ const endpoint = "https://api.anthropic.com/v1/messages";
 const apiVersion = "2023-06-01";
 const maxInputBytes = 256 * 1024;
 const maxResponseBytes = 512 * 1024;
-const maxOutputTokenLimit = 16384;
+// Large enough to avoid the previously observed 4k-token structured mold
+// truncation while remaining below Anthropic's currently documented limit.
+const maxOutputTokenLimit = 32768;
 
 const responseSchema = z.object({
   id: z.string().optional(),
@@ -59,6 +61,13 @@ export class Anthropic implements Provider {
       throw new ModelFailure("invalid");
     }
     if (Buffer.byteLength(payload) > maxInputBytes) throw new ModelFailure("invalid");
+    const requestBody = JSON.stringify({
+      model: this.model,
+      max_tokens: this.maxOutputTokens,
+      system: system + " Return one JSON object only. Do not include markdown fences or extra text.",
+      messages: [{ role: "user", content: payload }],
+    });
+    if (Buffer.byteLength(requestBody) > maxInputBytes) throw new ModelFailure("invalid", "request payload exceeds pricing bound");
     let res: Response;
     try {
       res = await this.send(endpoint, {
@@ -70,14 +79,7 @@ export class Anthropic implements Provider {
           "anthropic-version": apiVersion,
           "content-type": "application/json",
         },
-        body: JSON.stringify({
-          model: this.model,
-          max_tokens: this.maxOutputTokens,
-          system:
-            system +
-            " Return one JSON object only. Do not include markdown fences or extra text.",
-          messages: [{ role: "user", content: payload }],
-        }),
+        body: requestBody,
       });
     } catch (error) {
       if (signal.aborted) throw new ModelFailure("cancelled");
@@ -129,6 +131,7 @@ export class Anthropic implements Provider {
         outputTokens: body.data.usage?.output_tokens,
         ...(body.data.stop_reason ? { stopReason: body.data.stop_reason } : {}),
         ...(outputParse !== "json" ? { outputParse } : {}),
+        ...(outputParse !== "json" ? { outputPreview: content.slice(0, 8000) } : {}),
       },
     };
   }

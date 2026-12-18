@@ -25,6 +25,8 @@ export type DeliveryHandler = (
 
 export type DeliveryRecord = {
   result: DeliverResult;
+  /** SHA-256 of canonical input; absent only on pre-M6 persisted rows. */
+  request_fingerprint?: string;
   product_id: string;
   kind: string;
   virtual_now: string;

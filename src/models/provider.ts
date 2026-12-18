@@ -18,6 +18,9 @@ export const metadata = z.object({
   // Safe provider diagnostics only; never store raw model output.
   stopReason: z.string().max(64).optional(),
   outputParse: z.enum(["json", "invalid_json", "truncated"]).optional(),
+  // Sanitized by the workflow before persistence; lets malformed structured
+  // responses remain diagnosable without retaining credentials or raw headers.
+  outputPreview: z.string().max(8000).optional(),
 });
 export interface Provider {
   readonly metered?: boolean;

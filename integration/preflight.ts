@@ -113,6 +113,7 @@ export function preflight(env: NodeJS.ProcessEnv = process.env) {
       enabled: openrouter.enabled,
       model: openrouter.model || undefined,
       maxRequests: openrouter.maxRequests || undefined,
+      requestCeilingUsd: openrouter.requestCeilingUsd || undefined,
       apiKeyPresent: Boolean(openrouter.apiKey),
     };
     if (!openrouter.enabled) warnings.push("OpenRouter external client is disabled.");
@@ -120,7 +121,7 @@ export function preflight(env: NodeJS.ProcessEnv = process.env) {
       errors.push("Enable only one external MCP model client at a time.");
   } catch (error) {
     errors.push(
-      error instanceof Error && /^(OpenRouter API key unavailable|OpenRouter model unavailable|Invalid OpenRouter request limit|OpenRouter request limit unavailable)$/.test(error.message)
+      error instanceof Error && /^(OpenRouter API key unavailable|OpenRouter model unavailable|Invalid OpenRouter request limit|OpenRouter request limit unavailable|OpenRouter request ceiling unavailable)$/.test(error.message)
         ? error.message
         : "OpenRouter client configuration is invalid.",
     );

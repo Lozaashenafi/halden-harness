@@ -5,6 +5,7 @@ export type OpenRouterSettings = {
   apiKey: string;
   model: string;
   maxRequests: number;
+  requestCeilingUsd: string;
 };
 
 const maxRequestsLimit = 50;
@@ -16,6 +17,7 @@ export function openRouterSettings(env: NodeJS.ProcessEnv = process.env): OpenRo
   const apiKey = env.OPENROUTER_API_KEY?.trim() ?? "";
   const model = env.OPENROUTER_MODEL?.trim() ?? "";
   const raw = env.OPENROUTER_MAX_REQUESTS?.trim() ?? "";
+  const requestCeilingUsd = env.OPENROUTER_MAX_REQUEST_USD?.trim() ?? "";
   let maxRequests = 0;
   if (raw) {
     if (!/^\d+$/.test(raw)) throw new Error("Invalid OpenRouter request limit");
@@ -27,8 +29,10 @@ export function openRouterSettings(env: NodeJS.ProcessEnv = process.env): OpenRo
     if (!apiKey || /\s/.test(apiKey)) throw new Error("OpenRouter API key unavailable");
     if (!model || /\s/.test(model)) throw new Error("OpenRouter model unavailable");
     if (!maxRequests) throw new Error("OpenRouter request limit unavailable");
+    if (!/^\d{1,6}(?:\.\d{1,6})?$/.test(requestCeilingUsd) || Number(requestCeilingUsd) <= 0)
+      throw new Error("OpenRouter request ceiling unavailable");
   }
-  return { enabled, apiKey, model, maxRequests };
+  return { enabled, apiKey, model, maxRequests, requestCeilingUsd };
 }
 
 export const openRouterEnvSchema = z.object({

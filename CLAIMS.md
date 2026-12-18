@@ -716,6 +716,72 @@ All paths in the test column are under `tests/`.
 
 Review and commit locally when ready. The explicit paths restrict staging to this milestone.
 
+## M6 end-to-end validation preparation (2026-12-19)
+
+### Starting repository state
+
+- Branch: `main`; starting HEAD: `9b4a8b4` (`feat(openrouter): add OpenRouter client and configuration settings`).
+- Existing M6 hardening edits in the working tree were preserved, including `src/discovery/engine.ts`, `src/mold/compiler.ts`, `src/core/production-workflow.ts`, `tests/discovery.test.ts`, and `tests/m6.test.ts`.
+- Reported starting regression: 196/196 main tests; discovery 23/23; implementation 32/32; examination 14/14; packaging 5/5; publishing 9/9; relay 18/18; simulation 9/9 scenarios and 83/83 checks. This prior baseline was reproduced before these changes.
+
+### Prior real-model failure diagnosis
+
+- The earlier Claude attempt stopped at the configured 4,096 output-token ceiling with a truncated structured response.
+- The latest stored attempt used Claude Sonnet 5.5, made five Claude calls, and its last captured response ended normally at about 3,750 output tokens. It then failed mold compilation/validation.
+- The latest run did not persist the raw proposal or field-level validation paths, so the exact failed requirement/rule/evidence tuple cannot be reconstructed from that attempt. It is not attributed to truncation.
+- Offline replay now verifies the observed failure class: requirement labels must match evidence labels, rule actions must be verbatim where confirmation requires it, and service references must match discovered contracts. Discovery receives the exact trusted library requirement label and rule identity. Validation remains strict; no evidence or authorization check was relaxed.
+
+### Changes made for a controlled retry
+
+- Increased the bounded Anthropic output limit from 16,384 to 32,768 tokens; the E2E runner requires that value and the reviewed Claude Sonnet 5.5 model.
+- Added a persistent fixed-precision combined ledger: `$50` total, `$40` internal Claude, `$10` external OpenRouter. Existing legacy local reservations are seeded from persisted run ledgers; prior OpenRouter usage comes from reports, with unknown-cost requests charged against the conservative per-request ceiling. Reservations survive restarts and are not refunded for uncertain outcomes.
+- Claude requests reserve a request-specific maximum before dispatch, based on the exact serialized payload, enforced 256 KiB request limit, 32,768 output limit, reviewed Sonnet 5.5 rates, and a safety margin. OpenRouter requests reserve before dispatch using a 256 KiB/1,024-output limit and the highest rates currently listed for the selected model, not weighted average pricing. Provider usage is recorded only when supplied; Claude does not supply per-request dollar costs, so they are not fabricated.
+- Paid execution now requires an interactive typed confirmation. A run lock blocks concurrent paid workflows. A second exact confirmation binds GitHub creation to the final package fingerprint, owner, private visibility and branch. Before model calls, the approved GitHub account is checked read-only. No repository is auto-adopted, and no live repository was created in this preparation.
+- The shared delivery router now stores canonical input fingerprints. Exact same-ID requests replay the first result; changed inputs under the same ID are rejected, including in-flight requests. Old persisted delivery rows without fingerprints reject reuse conservatively.
+- Local Halden simulation was corrected to test exact duplicate replay separately from conflicting request reuse.
+- Sanitized discovery/planning proposals and actionable validation diagnostics are now persisted in private run evidence. Oversized proposals are omitted with a size diagnostic; secrets are redacted before persistence and evidence is not exported into application packages.
+- The OpenRouter model smoke path uses the same persistent combined budget and a typed confirmation. Gemini calls are blocked from that combined ledger because no reviewed request-cost ceiling is configured for that provider.
+
+### Changed assertions
+
+- `tests/deliver.test.ts`: changed the prior expectation that a reused request ID with changed product/kind/payload replays as success. It now verifies exact replay succeeds and conflicting reuse is rejected; a restart test now reorders object keys for an equivalent exact replay and separately checks conflicting payload rejection. Added a legacy-version row test proving missing fingerprints fail closed.
+- `simulator/scenarios.ts`: changed its former “duplicate” case, which used changed payloads while asserting replay, to exact replay. Added an explicit conflicting-ID rejection check. This makes the fixture match the intended idempotency contract while preserving Halden exact replay behavior.
+- `tests/m6.test.ts`: OpenRouter enabled configuration now requires an explicit dollar ceiling; added Claude 32,768-token boundary and OpenRouter pre-reservation/over-ceiling tests.
+- No tests were removed.
+
+### External-operation status
+
+- Real Claude requests sent in this preparation: **0**.
+- Real OpenRouter requests sent in this preparation: **0**.
+- GitHub API requests or mutations in this preparation: **0**.
+- No Sim Hours run, official attempt, deployment, repository creation, commit or push was performed.
+- Locally observed historical reservations before creating a new ledger: internal `$22.000000`; external `$0.000751`; total `$22.000751`. Remaining lane reservation headroom is `$18.00` internal and `$9.999249` external. This is reserved/recorded ledger accounting, not a statement of actual Claude spend.
+
+### Validation results
+
+- `npm run build`: exit 0.
+- `npm run build -- --noEmit`: exit 0.
+- `node_modules/.bin/tsc -p tsconfig.m3.json`: exit 0.
+- `node_modules/.bin/tsc -p tsconfig.m4.json`: exit 0.
+- `node_modules/.bin/tsc -p tsconfig.m5.json`: exit 0.
+- `node_modules/.bin/tsc -p tsconfig.m6.json`: exit 0.
+- `npm test`: **204/204**, exit 0 (196 starting tests plus eight new tests; none removed).
+- `npm run relay:test`: **18/18**, exit 0.
+- `npm run test:simulation`: **9/9 scenarios, 84/84 checks**, exit 0 (one added conflicting-ID check).
+- `node --import tsx --test tests/discovery.test.ts`: **26/26**, exit 0.
+- `node --import tsx --test tests/implementation.test.ts`: **32/32**, exit 0.
+- `node --import tsx --test tests/examination.test.ts`: **14/14**, exit 0.
+- `node --import tsx --test tests/packaging.test.ts`: **5/5**, exit 0.
+- `node --import tsx --test tests/publishing.test.ts`: **9/9**, exit 0.
+- Non-secret target configuration through `npm run integration:preflight`: `ok: true`, exit 0. This validates local settings only; no API or GitHub request was made.
+- `git diff --check`: exit 0.
+
+### Remaining gates
+
+- The repository has only passed configuration preflight; live Claude key/model authentication and live GitHub owner authentication have not yet been attempted. OpenRouter model availability/pricing was checked against the current provider listing; live client authentication remains untested in this run.
+- The actual end-to-end run is intentionally not started. It requires the operator to invoke the documented command and enter `RUN E2E USD 50 Lozaashenafi/harness-library-e2e-test`; immediately before publishing, it requires a second exact `PUBLISH <owner>/<repo> <package-fingerprint>` confirmation.
+- Local holdout examination is not external certification, and a GitHub push would not be application deployment.
+
 ```sh
 git status --short --branch
 git diff --check
