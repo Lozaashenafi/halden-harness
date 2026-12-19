@@ -37,6 +37,23 @@ const manifest = z.object({
 });
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("Run cancelled"));
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(new Error("Run cancelled"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 // One open Factory run and one product per endpoint. Directory boundaries
 // isolate all manager keys, including callbacks still holding an old instance.
 export function createProductionRuntime({
@@ -95,11 +112,41 @@ export function createProductionRuntime({
       local,
       signal: cancel.signal,
     });
-    const orders = new OrderManager({
+    let orders!: OrderManager;
+    const waitForChangeReadiness = async (order: OrderInput) => {
+      if (order.kind !== "change") return;
+      const productId = order.product_id;
+      const original = orders.originalOrder(productId);
+      if (!original) throw new Error("Change order has no parent product order.");
+      const acceptedMold = new MoldStore(dir, order)
+        .history()
+        .some((m) => m.disposition === "accepted" && m.client === order.client_name);
+
+      for (;;) {
+        if (cancel.signal.aborted) throw new Error("Run cancelled before change processing.");
+        if (workflowStore.needsReconciliation())
+          throw new Error("Change blocked by unresolved release reconciliation.");
+        if (orders.canChange(productId, acceptedMold, order.client_name, order.order_id))
+          return;
+
+        const parent = orders.getOrder(original.order_id);
+        if (!parent || parent.state === "failed")
+          throw new Error("Change blocked because the parent product did not become live.");
+
+        const deadline = operationDeadline.getStore() ?? Infinity;
+        if (deadline - Date.now() <= 0)
+          throw new Error("Change processing deadline expired while waiting for its parent.");
+        await wait(Math.min(50, Math.max(1, deadline - Date.now())), cancel.signal);
+      }
+    };
+    orders = new OrderManager({
       storageDir: dir,
       runId: b.run,
       processor: (o, c) =>
-        operationDeadline.run(Date.now() + b.expires - now(), () => processor(o, c)),
+        operationDeadline.run(Date.now() + b.expires - now(), async () => {
+          await waitForChangeReadiness(o);
+          return processor(o, c);
+        }),
     });
     const app = new ProductionApp({
       storageDir: dir,
@@ -199,17 +246,13 @@ export function createProductionRuntime({
     )
       return { accepted: false, message: "Change does not match bound world" };
     if (
+      o.kind === "change" &&
+      current.orders.originalOrder(product)?.client_name !== o.client_name
+    )
+      return { accepted: false, message: "Change does not match the bound product client" };
+    if (
       current.b.product !== product ||
-      (o.kind === "new_product" && current.orders.getWorldForProduct(product)) ||
-      (o.kind === "change" &&
-        (!current.orders.canChange(
-          product,
-          new MoldStore(current.dir, o)
-            .history()
-            .some((m) => m.disposition === "accepted" && m.client === o.client_name),
-          o.client_name,
-        ) ||
-          current.workflowStore.needsReconciliation()))
+      (o.kind === "new_product" && current.orders.getWorldForProduct(product))
     )
       return { accepted: false, message: "Invalid product or unresolved release" };
     return current.orders.submitOrder(o);

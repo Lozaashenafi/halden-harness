@@ -186,8 +186,10 @@ export class OrderManager {
     );
   }
 
-  canChange(product: string, acceptedMold = false, client?: string) {
-    const records = [...this.ordersByOrderId.values()].filter((r) => r.product_id === product);
+  canChange(product: string, acceptedMold = false, client?: string, excludingOrderId?: string) {
+    const records = [...this.ordersByOrderId.values()].filter(
+      (r) => r.product_id === product && r.order.order_id !== excludingOrderId,
+    );
     return (
       (!client || records.every((r) => r.order.client_name === client)) &&
       (acceptedMold || records.some((r) => r.state === "live")) &&
