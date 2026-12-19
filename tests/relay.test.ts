@@ -628,3 +628,32 @@ test("slow delivery permits health and change while shutdown drains claims", asy
   }
   assert.equal(relay.replied.length, 3);
 });
+
+test("transient Sim Hours server-busy poll retries beyond the ordinary failure limit", async () => {
+  const abort = new AbortController();
+  let polls = 0;
+  let errors = 0;
+  const relayClient = {
+    async inboxNext() {
+      polls += 1;
+      if (polls === 1) throw Error("Relay operation failed: endpoint_inbox_next");
+      if (polls === 2) throw Error('Streamable HTTP error: server is busy; retry shortly');
+      abort.abort();
+      return null;
+    },
+    async close() {},
+  } as any;
+  const worker = new RelayWorker({
+    relayUrl: "http://127.0.0.1:1/mcp",
+    relayKey: "local-test",
+    waitSeconds: 0,
+    relayClient,
+    maxRetries: 0,
+    backoffMs: 1,
+    onError: () => { errors += 1; },
+  });
+  await worker.run(abort.signal);
+  assert.equal(polls, 3);
+  assert.equal(errors, 2);
+  assert.equal(worker.isRunning, false);
+});

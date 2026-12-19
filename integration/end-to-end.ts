@@ -15,7 +15,7 @@ import { HarnessMcpAdapter } from "../clients/gemini/mcp-client.js";
 import { createHttpServer } from "../src/server.js";
 import { MoldStore } from "../src/mold/store.js";
 import { build as buildExecutable } from "../src/implementation/builder.js";
-import { hash } from "../src/discovery/conversation-store.js";
+import { ConversationStore, hash } from "../src/discovery/conversation-store.js";
 import { authorizePublication } from "./authorize.js";
 import { publishIntegration } from "./publish.js";
 import { verifyPublishingAccount } from "./publish.js";
@@ -46,7 +46,10 @@ function safeError(error: unknown) {
   return error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, 400) : "Unknown failure";
 }
 
-function assertRequiredConfiguration(env: NodeJS.ProcessEnv) {
+function assertRequiredConfiguration(
+  env: NodeJS.ProcessEnv,
+  expectedDestination = "Lozaashenafi/harness-library-e2e-test",
+) {
   const checked = preflight(env);
   if (!checked.ok) throw Error("Integration preflight failed: " + checked.errors.join("; "));
   if (env.LOCAL_MODEL_ENABLED !== "true") throw Error("Set LOCAL_MODEL_ENABLED=true explicitly");
@@ -71,8 +74,8 @@ function assertRequiredConfiguration(env: NodeJS.ProcessEnv) {
     throw Error("The combined order and delivery sequence needs at least eight total OpenRouter requests");
   if (env.GITHUB_PUBLISH_ENABLED !== "true") throw Error("Set GITHUB_PUBLISH_ENABLED=true explicitly for the gated publication stage");
   const destination = `${env.GITHUB_OWNER?.trim() ?? ""}/${env.GITHUB_REPOSITORY?.trim() ?? ""}`;
-  if (destination !== "Lozaashenafi/harness-library-e2e-test")
-    throw Error("The end-to-end destination must be Lozaashenafi/harness-library-e2e-test");
+  if (destination !== expectedDestination)
+    throw Error("The end-to-end destination must be " + expectedDestination);
   if (env.GITHUB_VISIBILITY !== "private") throw Error("The end-to-end repository must be private");
   if (env.PUBLISH_APPROVE_DESTINATION !== destination)
     throw Error("PUBLISH_APPROVE_DESTINATION must match the exact end-to-end destination");
@@ -93,7 +96,10 @@ async function confirmPaidRun(destination: string, budget: IntegrationBudget) {
   if (answer.trim() !== confirmation) throw Error("Paid-run confirmation did not match; no external request was made");
 }
 
-export function priorAcceptedMoldFailure(env: NodeJS.ProcessEnv = process.env) {
+export function priorAcceptedMoldFailure(
+  env: NodeJS.ProcessEnv = process.env,
+  authorizedRecovery = false,
+) {
   const { reportsDir, runsDir } = integrationDirs(env);
   if (!fs.existsSync(reportsDir)) throw Error("No failed integration report is available to resume");
   const candidates = fs.readdirSync(reportsDir)
@@ -112,7 +118,7 @@ export function priorAcceptedMoldFailure(env: NodeJS.ProcessEnv = process.env) {
       report.identities?.runId &&
       report.identities?.productId &&
       report.identities?.executableVersion === null &&
-      !report.continuation &&
+      (authorizedRecovery ? report.continuation?.acceptedMoldReused === true : !report.continuation) &&
       report.discoveryDiagnostics?.molds?.some((m: any) =>
         m.orderId === report.identities.productId && m.disposition === "accepted" && m.completeness?.ready === true,
       ),
@@ -127,7 +133,7 @@ export function priorAcceptedMoldFailure(env: NodeJS.ProcessEnv = process.env) {
       const saved = JSON.parse(fs.readFileSync(path.join(reportsDir, name), "utf8"));
       return saved.identities?.runId === runId && saved.continuation?.acceptedMoldReused === true;
     } catch { return false; }
-  })) throw Error("The accepted mold already received its one bounded planning continuation");
+  }) && !authorizedRecovery) throw Error("The accepted mold already received its one bounded planning continuation");
   const roots = fs.existsSync(runsDir)
     ? fs.readdirSync(runsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
     : [];
@@ -260,11 +266,17 @@ export async function runEndToEnd(env: NodeJS.ProcessEnv = process.env) {
 }
 
 async function runFreshEndToEnd(env: NodeJS.ProcessEnv) {
-  const { budget, provider, client: settings } = assertRequiredConfiguration(env);
-  const resume = process.argv.includes("--resume-accepted-mold");
-  const continuation = resume ? priorAcceptedMoldFailure(env) : undefined;
+  const recovery = process.argv.includes("--resume-authorized-planning");
+  const replayRecordedPlan = process.argv.includes("--replay-recorded-plan");
+  if (replayRecordedPlan && !recovery) throw Error("Recorded-plan replay requires the authorized accepted-mold continuation");
+  const { budget, provider, client: settings } = assertRequiredConfiguration(
+    env,
+    recovery ? "Lozaashenafi/harness-claude-e2e-test" : undefined,
+  );
+  const resume = process.argv.includes("--resume-accepted-mold") || recovery;
+  const continuation = resume ? priorAcceptedMoldFailure(env, recovery) : undefined;
   const combinedBudget = integrationBudget(env);
-  await confirmPaidRun("Lozaashenafi/harness-library-e2e-test", combinedBudget);
+  if (!recovery) await confirmPaidRun("Lozaashenafi/harness-library-e2e-test", combinedBudget);
   const baseDirs = integrationDirs(env);
   const integrationEnv = {
     ...env,
@@ -331,6 +343,7 @@ async function runFreshEndToEnd(env: NodeJS.ProcessEnv) {
       acceptedMoldReused: true,
       discoveryRepeated: false,
       previousOpenRouterRequests: continuation.priorOpenRouterRequests,
+      authorizedPlanningRecovery: recovery,
     } : undefined,
     externalOperations: { anthropicDispatchReservations: 0, anthropicResponsesWithRequestId: 0, openRouterDispatches: 0, githubRequests: 0, githubMutations: 0 },
   };
@@ -340,12 +353,17 @@ async function runFreshEndToEnd(env: NodeJS.ProcessEnv) {
   let githubApiRequests = 0;
   let firstRequests = 0;
   try {
-    const githubAuth = await verifyPublishingAccount(env);
+    const githubAuth = await verifyPublishingAccount(
+      env,
+      recovery ? "Lozaashenafi/harness-claude-e2e-test" : "Lozaashenafi/harness-library-e2e-test",
+    );
     if (githubAuth.login !== "Lozaashenafi") throw Error("Authenticated GitHub account does not match the approved owner");
     githubApiRequests = githubAuth.requests;
     report["githubAuthentication"] = { authenticatedAccount: githubAuth.login, destination: githubAuth.destination, visibility: githubAuth.visibility, readOnlyRequests: githubAuth.requests };
     (report["externalOperations"] as Record<string, unknown>).githubRequests = githubAuth.requests;
-    console.log("[PASS] Preflight, paid-run confirmation and read-only GitHub account check");
+    console.log(recovery
+      ? "[PASS] Preflight, authorized planning recovery and read-only GitHub account check"
+      : "[PASS] Preflight, paid-run confirmation and read-only GitHub account check");
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     serverListening = true;
@@ -404,8 +422,47 @@ async function runFreshEndToEnd(env: NodeJS.ProcessEnv) {
         mold.disposition !== "accepted" || !mold.completeness.ready
       )
         throw Error("Claude candidate did not pass build and development verification: " + (status?.note ?? status?.state ?? "unknown"));
-      await buildExecutable(active.dir, order, mold, p.local, { provider: budgetedProvider });
+      let recoveryLog: ConversationStore | undefined;
+      if (recovery) {
+        const activeContext = runtime.active();
+        if (!activeContext || activeContext.b.run !== runId || activeContext.b.product !== productId || activeContext.b.expires <= Date.now())
+          throw Error("Planning recovery blocked: original run is inactive, mismatched or expired");
+        recoveryLog = new ConversationStore(activeContext.dir, order);
+        const prior = recoveryLog.planningRecoveryStatus();
+        if (!prior) {
+          const ledger = combinedBudget.snapshot();
+          const internalUsed = Number(ledger.reservedUsd.internal);
+          const internalLimit = Number(ledger.limitsUsd.internal);
+          const requestCap = Number(budget.ceiling);
+          if (ledger.blocked || internalUsed + 2 * requestCap > internalLimit || Number(ledger.reservedUsd.total) + 2 * requestCap > Number(ledger.limitsUsd.total))
+            throw Error("Planning recovery blocked: combined budget cannot reserve one request and one repair");
+          const grant = recoveryLog.grantPlanningRecovery({
+            operator: "Loza operator authorization",
+            reason: "User-approved single Claude planning recovery; maximum one proposal and one repair",
+            expiresAt: new Date(activeContext.b.expires).toISOString(),
+          });
+          report["planningRecovery"] = { grantId: grant.grantId, maxAdditionalRequests: grant.additionalPlanningRequests, used: 0, expiresAt: grant.expiresAt };
+        } else {
+          if (prior.grant.expiresAt <= new Date().toISOString() || (replayRecordedPlan ? prior.usage.used !== 2 : prior.usage.used >= 2))
+            throw Error(replayRecordedPlan ? "Recorded-plan replay requires the completed two-request recovery grant" : "Planning recovery allowance is exhausted or expired");
+          report["planningRecovery"] = { grantId: prior.grant.grantId, maxAdditionalRequests: prior.grant.additionalPlanningRequests, used: prior.usage.used, expiresAt: prior.grant.expiresAt };
+        }
+      }
+      let replayProposalIndex: number | undefined;
+      if (replayRecordedPlan) {
+        if (!recoveryLog) throw Error("Recorded-plan replay has no bound recovery conversation");
+        let savedIndex = -1;
+        recoveryLog.data.proposals.forEach((proposal, index) => {
+          if (proposal.stage === "planning" && proposal.model === provider.model) savedIndex = index;
+        });
+        if (savedIndex < 0) throw Error("No saved Claude planning proposal is available for replay");
+        replayProposalIndex = savedIndex;
+        report["planningProposalReplay"] = { proposalIndex: replayProposalIndex, model: provider.model, dispatches: 0 };
+      }
+      await buildExecutable(active.dir, order, mold, p.local, { provider: budgetedProvider, replayProposalIndex });
       resumedBuild = true;
+      const recovered = recoveryLog?.planningRecoveryStatus();
+      if (recovered) report["planningRecovery"] = { grantId: recovered.grant.grantId, maxAdditionalRequests: recovered.grant.additionalPlanningRequests, used: recovered.usage.used, expiresAt: recovered.grant.expiresAt };
     }
     console.log(resumedBuild
       ? "[PASS] Claude executable planning and development verification (accepted mold resumed)"

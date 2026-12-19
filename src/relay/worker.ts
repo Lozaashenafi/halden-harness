@@ -61,6 +61,13 @@ function normalizeContext(options: WorkerOptions): RelayHandlerContext {
   };
 }
 
+function isTransientRelayFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/unauthori[sz]ed|forbidden|invalid (?:relay )?(?:key|credential)|authentication failed|unsupported tool|invalid arguments/i.test(message))
+    return false;
+  return /server is busy|service_unavailable|temporarily unavailable|\bHTTP\s*(?:429|502|503|504)\b|\b(?:429|502|503|504)\b|Relay operation failed: endpoint_inbox_next/i.test(message);
+}
+
 export class RelayWorker {
   private readonly options: WorkerOptions;
   private readonly config: RelayConfig;
@@ -330,12 +337,13 @@ export class RelayWorker {
       } catch (error) {
         this.retryCount += 1;
         if (this.options.onError) this.options.onError(error);
-        if (this.retryCount > maxRetries) {
+        const transient = isTransientRelayFailure(error);
+        if (this.retryCount > maxRetries && !transient) {
           this.running = false;
           await Promise.allSettled(this.tasks);
           throw error;
         }
-        const delay = Math.min(baseBackoff * 2 ** (this.retryCount - 1), 30000);
+        const delay = Math.min(baseBackoff * 2 ** Math.min(this.retryCount - 1, 5), 30000);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }

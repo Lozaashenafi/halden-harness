@@ -30,8 +30,26 @@ const contract = z
   })
   .refine((c) => equal(Object.keys(c.properties).sort(), [...c.required].sort()));
 export type Contract = z.infer<typeof contract>;
+export function normalizeContract(value: unknown): Contract | undefined {
+  const full = contract.safeParse(value);
+  if (full.success) return full.data;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value);
+  if (!entries.length || entries.some(([name, type]) =>
+    !key.safeParse(name).success || !["string", "integer", "boolean"].includes(String(type))))
+    return undefined;
+  const normalized = {
+    type: "object" as const,
+    additionalProperties: false as const,
+    required: entries.map(([name]) => name),
+    properties: Object.fromEntries(entries.map(([name, type]) => [name, { type }])),
+  };
+  const parsed = contract.safeParse(normalized);
+  return parsed.success ? parsed.data : undefined;
+}
 export function check(schema: unknown, value: unknown) {
-  const c = contract.parse(schema);
+  const c = normalizeContract(schema);
+  if (!c) throw Error("Invalid schema");
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Expected object");
   Object.keys(value).forEach((k) => key.parse(k));
   const data = z.record(key, scalar).parse(value);
@@ -103,6 +121,13 @@ export type Policy = {
   schedules: Record<string, { kind: string; rule: string }>;
   approvals: Record<string, string>;
   escalations: Record<string, string>;
+  // Host-enforced uncertainty handling is a trusted capability, not a model-created tool.
+  hostEscalations?: Record<string, "pending_uncertain">;
+  hostExceptions?: Record<string,
+    | { kind: "input_rejection"; field: string; operator: "lt" | "eq"; value: number; flowId: string }
+    | { kind: "business_dedupe"; field: string }
+    | { kind: "unconfirmed_stop" }
+  >;
   tools: Record<string, Capability>;
   subject: Record<string, string>;
   event: Record<string, string>;
@@ -200,6 +225,9 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
     ids.add(id);
   }
   const kinds = m.specification.application.deliveries;
+  const deliveryContract = normalizeContract;
+  const ruleEscalations = m.rules.flatMap((r) => r.escalation).sort();
+  const ruleExceptions = m.rules.flatMap((r) => r.exceptions).sort();
   if (
     !equal(kinds.map((d) => d.kind).sort(), Object.keys(p.deliveries).sort()) ||
     !equal(m.rules.map((r) => r.id).sort(), [...new Set(Object.values(p.requirements))].sort()) ||
@@ -207,19 +235,24 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
     !equal(m.specification.constraints, p.constraints) ||
     !equal(m.specification.application.schedules, Object.keys(p.schedules)) ||
     !equal(m.rules.flatMap((r) => r.approvals).sort(), Object.keys(p.approvals).sort()) ||
-    !equal(m.rules.flatMap((r) => r.escalation).sort(), Object.keys(p.escalations).sort()) ||
+    !Object.keys(p.escalations).every((label) => ruleEscalations.includes(label)) ||
+    ruleExceptions.some((label) => !Object.hasOwn(p.hostExceptions ?? {}, label)) ||
+    ruleEscalations.some((label) => !Object.hasOwn(p.escalations, label) &&
+      !Object.hasOwn(p.hostEscalations ?? {}, label)) ||
     !equal(m.specification.application.webhooks, p.approvalEvent ? [p.approvalEvent] : []) ||
-    kinds.some((d) => !equal(p.deliveries[d.kind], d.payload))
+    kinds.some((d) => !equal(deliveryContract(p.deliveries[d.kind]), deliveryContract(d.payload)))
   )
     throw Error("Unsupported delivery or rule contract");
   for (const d of kinds)
     if (!a.flows.some((f) => f.kind === d.kind)) throw Error("Missing trigger");
   for (const flow of a.flows) {
     unique(flow.id);
-    const input = contract.parse(kinds.find((d) => d.kind === flow.kind)?.payload);
+    const input = deliveryContract(kinds.find((d) => d.kind === flow.kind)?.payload);
+    if (!input) throw Error("Invalid delivery input contract");
+    const checkedInput = input;
     const businessField = p.businessKeys?.[flow.kind];
     if (
-      (businessField && (input.properties[businessField]?.type !== "string" || flow.dedupe !== businessField)) ||
+        (businessField && (checkedInput.properties[businessField]?.type !== "string" || flow.dedupe !== businessField)) ||
       (!businessField && flow.dedupe)
     )
       throw Error("Authorization failure: business deduplication must match trusted delivery policy");
@@ -231,7 +264,7 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
         validateRefs(expr.b);
       } else if (
         expr.from === "input" &&
-        (expr.path.length !== 1 || !Object.hasOwn(input.properties, expr.path[0]!))
+        (expr.path.length !== 1 || !Object.hasOwn(checkedInput.properties, expr.path[0]!))
       )
         throw Error("Unknown input path");
       else if (
@@ -243,7 +276,7 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
     if (p.safety?.kind === flow.kind) {
       const safety = p.safety;
       if (
-        input.properties[safety.flag]?.type !== "boolean" ||
+        checkedInput.properties[safety.flag]?.type !== "boolean" ||
         p.tools[safety.lock]?.lock !== "acquire" ||
         p.tools[safety.notify]?.mode !== "escalate"
       )
@@ -342,14 +375,44 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
   }
   for (const r of m.rules) {
     const steps = a.flows.flatMap((f) => f.steps).filter((s) => s.rule === r.id);
+    const exceptionCovered = (label: string) => {
+      const policy = p.hostExceptions?.[label];
+      if (!policy) return false;
+      if (policy.kind === "input_rejection") {
+        const flow = a.flows.find((f) => f.id === policy.flowId && f.kind && f.steps.some((s) => s.rule === r.id));
+        const input = flow && deliveryContract(kinds.find((d) => d.kind === flow.kind)?.payload);
+        const condition = flow?.when;
+        if (!condition || typeof condition !== "object" || !("op" in condition)) return false;
+        const isField = (value: unknown) => equal(value, { from: "input", path: [policy.field] });
+        return input?.properties[policy.field]?.type === "integer" &&
+          condition.op === policy.operator &&
+          ((isField(condition.a) && condition.b === policy.value) ||
+            (isField(condition.b) && condition.a === policy.value)) &&
+          flow.steps.some((s) => s.rule === r.id && s.type === "reject");
+      }
+      if (policy.kind === "business_dedupe")
+        return a.flows.some((f) => f.dedupe === policy.field && p.businessKeys?.[f.kind] === policy.field &&
+          f.steps.some((s) => s.rule === r.id));
+      return steps.some((s) => {
+        if (!("tool" in s) || s.type !== "call") return false;
+        const capability = p.tools[s.tool];
+        return capability?.mode === "write" && capability.idempotent;
+      });
+    };
     if (
       !rules.has(r.id) ||
-      r.exceptions.length ||
+      r.exceptions.some((label) => !exceptionCovered(label)) ||
       r.approvals.some(
         (label) => !steps.some((s) => s.type === "approval" && s.tool === p.approvals[label]),
       ) ||
       r.escalation.some(
-        (label) => !steps.some((s) => s.type === "escalate" && s.tool === p.escalations[label]),
+        (label) => p.hostEscalations?.[label] === "pending_uncertain"
+          ? !steps.some((s) => {
+              if (!("tool" in s) || s.type !== "call") return false;
+              const capability = p.tools[s.tool];
+              return capability?.mode === "write" && capability.idempotent;
+            })
+          : !steps.some((s) => s.type === "escalate" && s.tool === p.escalations[label]),
       )
     )
       throw Error("Missing rule coverage");

@@ -302,68 +302,89 @@ export async function build(
     const requestTimeout = requestTimeoutMs();
     record("planning");
     let feedback: string | undefined;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const replayProposalIndex = opts.replayProposalIndex;
+    if (replayProposalIndex !== undefined && (!Number.isInteger(replayProposalIndex) || replayProposalIndex < 0))
+      throw Error("Invalid recorded proposal index");
+    for (let attempt = 0; attempt < (replayProposalIndex === undefined ? 2 : 1); attempt++) {
       check();
-      let proposalIndex: number | undefined;
-      let receipt: ReturnType<typeof log.charge>;
+      let proposalIndex: number | undefined = replayProposalIndex;
+      let receipt: ReturnType<typeof log.charge> | undefined;
+      let output: unknown;
+      let outputParse: string | undefined;
       try {
-        receipt = log.charge(
-          String(clean(provider.model)),
-          opts.callLimit ?? Number(process.env.DISCOVERY_MODEL_CALLS ?? 124),
-          "planning",
-          provider.metered ?? true,
-        );
-      } catch (error) {
-        if (feedback) {
-          throw Error(
-            `${planDiagnostic(error, clean)}; bounded repair unavailable for prior plan issue: ${feedback}`,
-          );
-        }
-        throw error;
-      }
-      try {
-        const result = await invoke(provider, {
-          system: plannerInstructions,
-          signal,
-          timeoutMs: Math.min(requestTimeout, deadline - Date.now()),
-          input: {
-            stage: "implement",
-            contracts: clean(trusted),
-            schema: z.toJSONSchema(plan),
-            mold: clean(m),
-            fingerprint: digest(m),
-            repair: feedback,
-          },
-        });
-        log.recordUsage(receipt, clean(result.meta ?? {}));
-        proposalIndex = log.recordSanitizedProposal(
-          "planning",
-          String(clean(provider.model)),
-          result.output === null && result.meta?.outputPreview
+        if (replayProposalIndex !== undefined) {
+          const saved = log.data.proposals[replayProposalIndex];
+          if (!saved || saved.stage !== "planning" || saved.model !== String(clean(provider.model)))
+            throw Error("Recorded proposal is missing, from another stage or model, or outside this run");
+          output = saved.output;
+        } else {
+          try {
+            receipt = log.charge(
+              String(clean(provider.model)),
+              opts.callLimit ?? Number(process.env.DISCOVERY_MODEL_CALLS ?? 124),
+              "planning",
+              provider.metered ?? true,
+            );
+          } catch (error) {
+            if (feedback) {
+              throw Error(
+                `${planDiagnostic(error, clean)}; bounded repair unavailable for prior plan issue: ${feedback}`,
+              );
+            }
+            throw error;
+          }
+          const result = await invoke(provider, {
+            system: plannerInstructions,
+            signal,
+            timeoutMs: Math.min(requestTimeout, deadline - Date.now()),
+            input: {
+              stage: "implement",
+              contracts: clean(trusted),
+              schema: z.toJSONSchema(plan),
+              mold: clean(m),
+              fingerprint: digest(m),
+              repair: feedback,
+            },
+          });
+          log.recordUsage(receipt, clean(result.meta ?? {}));
+          outputParse = result.meta?.outputParse;
+          output = result.output === null && result.meta?.outputPreview
             ? { outputParse: result.meta.outputParse, preview: clean(result.meta.outputPreview) }
-            : clean(result.output),
-        );
+            : clean(result.output);
+          proposalIndex = log.recordSanitizedProposal("planning", String(clean(provider.model)), output);
+        }
         check();
-        if (result.meta?.outputParse === "truncated")
+        if (outputParse === "truncated")
           throw new ModelFailure("invalid", "truncated structured response");
-        if (result.meta?.outputParse === "invalid_json")
+        if (outputParse === "invalid_json")
           throw new ModelFailure("invalid", "malformed structured response");
         if (
-          Buffer.byteLength(JSON.stringify(result.output)) > 65536 ||
-          !equal(result.output, clean(result.output))
+          Buffer.byteLength(JSON.stringify(output)) > 65536 ||
+          !equal(output, clean(output))
         )
           throw new ModelFailure("invalid");
-        const proposal = plan.parse(result.output);
+        const proposal = plan.parse(output);
         if (proposal.unsupported.length) {
           write(path.join(folder, "unsupported.json"), proposal.unsupported);
           throw Error(unsupportedDiagnostic(proposal.unsupported));
         }
         a = validatePlan(m, proposal, local.policy);
+        if (replayProposalIndex !== undefined) {
+          write(path.join(folder, "planning-replay.json"), {
+            source: "persisted-model-proposal",
+            proposalIndex: replayProposalIndex,
+            model: String(clean(provider.model)),
+            moldFingerprint: digest(m),
+            trustedPolicyFingerprint: digest(trusted),
+            executableFingerprint: digest(a),
+            validatedAt: new Date().toISOString(),
+          }, true);
+        }
         break;
       } catch (e) {
         const diagnostic = planDiagnostic(e, clean);
         log.diagnoseProposal(proposalIndex, "planning validation: " + diagnostic);
-        if ((e instanceof ModelFailure && e.code !== "invalid") || attempt) throw Error(diagnostic);
+        if (replayProposalIndex !== undefined || (e instanceof ModelFailure && e.code !== "invalid") || attempt) throw Error(diagnostic);
         feedback =
           "One bounded repair is available. Correct the plan using only the declared semantics and trusted contracts. Do not remove evidence or mandatory rules. Validation details: " + diagnostic;
       }
@@ -376,7 +397,14 @@ export async function build(
     fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
     write(path.join(tmp, "executable-plan.json"), a);
     record("built");
-    const { trace, report } = await verify({ plan: a, m }, local, signal, deadline);
+    let verification: Awaited<ReturnType<typeof verify>>;
+    try {
+      verification = await verify({ plan: a, m }, local, signal, deadline);
+    } catch (error) {
+      const detail = error instanceof Error ? String(clean(error.message)).replace(/\s+/g, " ").slice(0, 700) : "verification assertion failed";
+      throw Error("Local verification failed: " + detail);
+    }
+    const { trace, report } = verification;
     check();
     if (!equal(trusted, contracts(local))) throw Error("Authorization policy changed");
     const parts = [trusted, trace, report];
@@ -397,7 +425,9 @@ export async function build(
         : e instanceof ModelFailure
           ? planDiagnostic(e, clean)
           : stage === "built"
-            ? "Local verification failed"
+            ? e instanceof Error && e.message.startsWith("Local verification failed:")
+              ? String(clean(e.message)).replace(/\s+/g, " ").slice(0, 1000)
+              : "Local verification failed"
             : e instanceof Error
               ? String(clean(e.message)).replace(/\s+/g, " ").slice(0, 1000)
               : "Build rejected at " + stage;

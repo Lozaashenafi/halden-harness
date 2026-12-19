@@ -13,6 +13,8 @@ export type Options = {
   provider?: Provider;
   deadlineMs?: number;
   callLimit?: number;
+  /** Revalidate one previously persisted model proposal without dispatching a new request. */
+  replayProposalIndex?: number;
   signal?: AbortSignal;
   progress?: (note: string) => void;
   implementationContract?: {

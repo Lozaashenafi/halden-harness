@@ -123,6 +123,21 @@ const log = identity.extend({
     )
     .max(124),
 });
+const planningRecoveryGrant = z.strictObject({
+  schemaVersion: z.literal(1),
+  grantId: text,
+  ...identity.shape,
+  operator: text.max(200),
+  reason: text.max(500),
+  issuedAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  basePlanningRequests: z.literal(2),
+  additionalPlanningRequests: z.literal(2),
+});
+const planningRecoveryUsage = z.strictObject({
+  grantId: text,
+  used: z.number().int().min(0).max(2),
+});
 export function scope(order: OrderInput) {
   return {
     runId: order.run_id,
@@ -209,6 +224,52 @@ export class ConversationStore {
   private ledger() {
     return path.join(this.root, "reservations.json");
   }
+  private recoveryFiles() {
+    const stem = this.file.replace(/\.json$/, "");
+    return { grant: stem + ".planning-recovery-grant.json", usage: stem + ".planning-recovery-usage.json" };
+  }
+  grantPlanningRecovery(input: { operator: string; reason: string; expiresAt: string }) {
+    const planning = this.data.calls.filter((c) => c.stage === "planning").length;
+    if (planning !== 2) throw new ModelFailure("budget", "recovery requires the original two planning reservations");
+    const files = this.recoveryFiles();
+    if (fs.existsSync(files.grant) || fs.existsSync(files.usage))
+      throw new ModelFailure("budget", "a planning recovery allowance already exists");
+    const expires = Date.parse(z.iso.datetime().parse(input.expiresAt));
+    if (!Number.isFinite(expires) || expires <= Date.now())
+      throw new ModelFailure("budget", "planning recovery authorization is expired");
+    const grant = planningRecoveryGrant.parse({
+      schemaVersion: 1,
+      grantId: randomUUID(),
+      ...identity.parse(this.data),
+      operator: input.operator,
+      reason: input.reason,
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(expires).toISOString(),
+      basePlanningRequests: 2,
+      additionalPlanningRequests: 2,
+    });
+    // The authorization is immutable. Consumption is recorded separately and
+    // monotonically before each additional model dispatch.
+    write(files.grant, grant, true);
+    write(files.usage, { grantId: grant.grantId, used: 0 });
+    return grant;
+  }
+  planningRecoveryStatus() {
+    const files = this.recoveryFiles();
+    if (!fs.existsSync(files.grant)) return undefined;
+    const grant = planningRecoveryGrant.parse(JSON.parse(fs.readFileSync(files.grant, "utf8")));
+    const usage = planningRecoveryUsage.parse(
+      fs.existsSync(files.usage)
+        ? JSON.parse(fs.readFileSync(files.usage, "utf8"))
+        : { grantId: grant.grantId, used: 0 },
+    );
+    if (
+      JSON.stringify(identity.parse(grant)) !== JSON.stringify(identity.parse(this.data)) ||
+      usage.grantId !== grant.grantId
+    )
+      throw new ModelFailure("budget", "planning recovery record binding mismatch");
+    return { grant, usage };
+  }
   charge(
     model: string,
     limit: number,
@@ -220,7 +281,13 @@ export class ConversationStore {
     if (!Number.isInteger(limit) || limit < 1 || limit > 124 || (metered && !settings))
       throw new ModelFailure("budget");
     const count = this.data.calls.filter((c) => c.stage === "planning").length;
-    if (this.data.calls.length >= Math.min(limit, 124) || (stage === "planning" && count >= 2))
+    const recovery = stage === "planning" && count >= 2 ? this.planningRecoveryStatus() : undefined;
+    if (
+      this.data.calls.length >= Math.min(limit, 124) ||
+      (stage === "planning" && count >= 2 &&
+        (!recovery || Date.parse(recovery.grant.expiresAt) <= Date.now() ||
+          recovery.usage.used >= recovery.grant.additionalPlanningRequests))
+    )
       throw new ModelFailure("budget");
     const file = this.ledger();
     const exists = fs.existsSync(file);
@@ -255,6 +322,13 @@ export class ConversationStore {
         reserved: String(used + cap),
         budget: String(budget),
         mode: settings.kind,
+      });
+    }
+    if (recovery) {
+      const files = this.recoveryFiles();
+      write(files.usage, {
+        grantId: recovery.grant.grantId,
+        used: recovery.usage.used + 1,
       });
     }
     const entry = {

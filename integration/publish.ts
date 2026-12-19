@@ -116,12 +116,15 @@ export async function publishIntegration(
 }
 
 /** Read-only authentication preflight. Never creates/adopts a repository. */
-export async function verifyPublishingAccount(env: NodeJS.ProcessEnv = process.env) {
+export async function verifyPublishingAccount(
+  env: NodeJS.ProcessEnv = process.env,
+  expectedDestination = "Lozaashenafi/harness-library-e2e-test",
+) {
   const settings = realPublishingSettings(env);
   validateRealPublishingSettings(settings);
   if (!settings.enabled) throw Error("Real GitHub publishing must be explicitly enabled for this integration");
-  if (settings.owner !== "Lozaashenafi" || settings.repository !== "harness-library-e2e-test" || settings.visibility !== "private")
-    throw Error("GitHub preflight destination does not match the approved private integration target");
+  if (`${settings.owner}/${settings.repository}` !== expectedDestination || settings.visibility !== "private")
+    throw Error("GitHub preflight destination does not match the expected private integration target");
   const issuer = env.PUBLISH_ISSUER?.trim();
   const keyFile = env.PUBLISH_PRIVATE_KEY_FILE?.trim();
   if (!issuer || !keyFile) throw Error("Publishing authorization signer is unavailable");

@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { priorAcceptedMoldFailure } from "../integration/end-to-end.js";
+import { ConversationStore } from "../src/discovery/conversation-store.js";
+import { fixture } from "../simulator/products.js";
 
 test("accepted-mold continuation selects the exact failed run and permits only one retry", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "e2e-resume-test-"));
@@ -42,4 +44,50 @@ test("accepted-mold continuation selects the exact failed run and permits only o
     JSON.stringify({ ...report, startedAt: "2026-12-19T08:00:00.000Z", continuation: { acceptedMoldReused: true } }),
   );
   assert.throws(() => priorAcceptedMoldFailure(env), /one bounded planning continuation/);
+  const recovery = priorAcceptedMoldFailure(env, true);
+  assert.equal(recovery.reportFile, path.join(reports, "e2e-resume-failed.json"));
+});
+
+test("operator planning recovery is immutable, scoped and permits exactly two persistent extra calls", async (t) => {
+  const previousSandboxBudget = process.env.SIMHOURS_BUDGET_USD;
+  delete process.env.SIMHOURS_BUDGET_USD;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "planning-recovery-test-"));
+  const p = await fixture("library");
+  t.after(() => {
+    if (previousSandboxBudget !== undefined) process.env.SIMHOURS_BUDGET_USD = previousSandboxBudget;
+    fs.rmSync(root, { recursive: true, force: true });
+    p.close();
+  });
+  const log = new ConversationStore(root, p.order);
+  log.charge("claude-test", 124, "planning");
+  log.charge("claude-test", 124, "planning");
+  assert.throws(() => log.charge("claude-test", 124, "planning"), /budget/i);
+
+  const grant = log.grantPlanningRecovery({
+    operator: "operator-test",
+    reason: "explicitly authorized bounded planning recovery",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  assert.equal(grant.additionalPlanningRequests, 2);
+  assert.throws(() => log.grantPlanningRecovery({
+    operator: "operator-test",
+    reason: "second grant must not reset usage",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  }), /already exists/i);
+
+  let resumed = new ConversationStore(root, p.order);
+  resumed.charge("claude-test", 124, "planning");
+  assert.equal(resumed.planningRecoveryStatus()?.usage.used, 1);
+  resumed = new ConversationStore(root, p.order);
+  resumed.charge("claude-test", 124, "planning");
+  assert.equal(resumed.planningRecoveryStatus()?.usage.used, 2);
+  resumed = new ConversationStore(root, p.order);
+  assert.equal(resumed.data.calls.filter((c) => c.stage === "planning").length, 4);
+  assert.throws(() => resumed.charge("claude-test", 124, "planning"), /budget/i);
+
+  const otherOrder = { ...p.order, order_id: "unrelated-order" };
+  const other = new ConversationStore(root, otherOrder);
+  other.charge("claude-test", 124, "planning");
+  other.charge("claude-test", 124, "planning");
+  assert.throws(() => other.charge("claude-test", 124, "planning"), /budget/i);
 });

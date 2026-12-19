@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { createProductionRuntime } from "../src/core/production-runtime.js";
 import { build } from "../src/implementation/builder.js";
 import { Engine } from "../src/execution/engine.js";
-import { eligible, validatePlan, authorize } from "../src/implementation/schema.js";
+import { eligible, validatePlan, authorize, check } from "../src/implementation/schema.js";
 import { register, clarify } from "../src/discovery/conflicts.js";
 import { ConversationStore, hash } from "../src/discovery/conversation-store.js";
 
@@ -568,6 +568,61 @@ test("M19 unrecognized functional requirements and changed approval contracts bl
     if (change === "schedule") copy.specification.application.schedules.push("Weekly alerts");
     assert.throws(() => validatePlan(copy, plan, p.local.policy));
   }
+});
+test("M20 mold shorthand payloads normalize exactly to trusted schemas and host uncertainty coverage is explicit", async (t) => {
+  const p = await active(t, "library");
+  const candidate = structuredClone(p.code);
+  candidate.m.specification.application.deliveries[0]!.payload = {
+    isbn: "string",
+    reservation: "string",
+    stock: "integer",
+  };
+  assert.deepEqual(check({ isbn: "string", reservation: "string", stock: "integer" }, { isbn: "A", reservation: "R", stock: 2 }), {
+    isbn: "A", reservation: "R", stock: 2,
+  });
+  assert.throws(() => check({ isbn: "string", stock: "number" }, { isbn: "A", stock: 2 }), /Invalid schema/);
+  validatePlan(candidate.m, candidate.plan, p.local.policy);
+  const malformed = structuredClone(candidate);
+  (malformed.m.specification.application.deliveries[0]!.payload as Record<string, unknown>).stock = "number";
+  assert.throws(() => validatePlan(malformed.m, malformed.plan, p.local.policy), /Unsupported delivery or rule contract/);
+
+  const uncertain = structuredClone(p.code);
+  uncertain.m.rules[0]!.escalation.push("Uncertain mutation remains pending until reconciliation");
+  const trusted = {
+    ...p.local.policy,
+    hostEscalations: { "Uncertain mutation remains pending until reconciliation": "pending_uncertain" as const },
+  };
+  validatePlan(uncertain.m, uncertain.plan, trusted);
+  delete trusted.hostEscalations["Uncertain mutation remains pending until reconciliation"];
+  assert.throws(() => validatePlan(uncertain.m, uncertain.plan, trusted), /Unsupported delivery or rule contract/);
+});
+
+test("M21 exceptions need explicit trusted mechanisms and matching executable coverage", async (t) => {
+  const p = await active(t, "library");
+  const candidate = structuredClone(p.code);
+  const exceptions = [
+    "Negative stock is rejected before any service call, with no inventory, queue or reservation change.",
+    "A repeated reservation ID replays its stored outcome without another mutation.",
+    "A definite failure is rejected; an uncertain outcome stays pending, with no success claim and no alternate service call.",
+  ];
+  candidate.m.rules[0]!.exceptions = exceptions;
+  for (const flow of candidate.plan.flows) flow.dedupe = "reservation";
+  candidate.plan.flows.push({
+    id: "rejectNegativeStock",
+    kind: "copy.request",
+    dedupe: "reservation",
+    when: { op: "lt", a: { from: "input", path: ["stock"] }, b: 0 },
+    unless: false,
+    steps: [{ id: "rejectNegative", rule: "B1", type: "reject", summary: "Invalid negative stock" }],
+    summary: "Reject negative inventory without a service call",
+  });
+  validatePlan(candidate.m, candidate.plan, p.local.policy);
+  const missingHostBehavior = { ...p.local.policy, hostExceptions: { ...p.local.policy.hostExceptions } };
+  delete missingHostBehavior.hostExceptions![exceptions[1]!];
+  assert.throws(() => validatePlan(candidate.m, candidate.plan, missingHostBehavior), /Unsupported delivery or rule contract/);
+  const missingNegativeFlow = structuredClone(candidate);
+  missingNegativeFlow.plan.flows = missingNegativeFlow.plan.flows.filter((flow) => flow.id !== "rejectNegativeStock");
+  assert.throws(() => validatePlan(missingNegativeFlow.m, missingNegativeFlow.plan, p.local.policy), /Missing rule coverage/);
 });
 
 test("H01 canonical replay and conflicting IDs survive restart, including aliases", async (t) => {

@@ -56,6 +56,20 @@ function contracts(library: boolean): Policy {
       schedules: {},
       approvals: {},
       escalations: {},
+      hostEscalations: {
+        "Uncertain outcomes remain pending for librarian reconciliation.": "pending_uncertain",
+      },
+      hostExceptions: {
+        "Negative stock is rejected before any service call, with no inventory, queue or reservation change.": {
+          kind: "input_rejection", field: "stock", operator: "lt", value: 0, flowId: "rejectNegativeStock",
+        },
+        "A repeated reservation ID replays its stored outcome without another mutation.": {
+          kind: "business_dedupe", field: "reservation",
+        },
+        "A definite failure is rejected; an uncertain outcome stays pending, with no success claim and no alternate service call.": {
+          kind: "unconfirmed_stop",
+        },
+      },
       deliveries: { "copy.request": book },
       subject: { "copy.request": "isbn" },
       event: { "copy.request": "reservation" },
@@ -303,7 +317,6 @@ export function cases(m: Mold): Case[] {
         id: "available",
         input: reservation("one", 3),
         status: "handled",
-        summary: "Held",
         calls: [["book_hold", { isbn: "Novel", reservation: "one" }]],
         state: { remaining: 2 },
       },
@@ -311,7 +324,6 @@ export function cases(m: Mold): Case[] {
         id: "empty",
         input: reservation("two", 0),
         status: "handled",
-        summary: "Queued",
         calls: [["queue_join", { isbn: "Novel", reservation: "two" }]],
         state: { queued: "two" },
       },
