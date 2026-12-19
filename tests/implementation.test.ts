@@ -9,6 +9,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { createProductionRuntime } from "../src/core/production-runtime.js";
 import { build } from "../src/implementation/builder.js";
+import { Engine } from "../src/execution/engine.js";
 import { eligible, validatePlan, authorize } from "../src/implementation/schema.js";
 import { register, clarify } from "../src/discovery/conflicts.js";
 import { ConversationStore, hash } from "../src/discovery/conversation-store.js";
@@ -114,6 +115,77 @@ test("M03 hostile model has one repair and no Factory access", async (t) => {
   assert.throws(() => p.runtime.activateLocal(root, null));
   assert.equal((await p.deliver(event("x"))).summary, "No active product");
   assert.ok(!p.calls.includes("report_change_live"));
+});
+test("M03a unsupported plan receives one actionable bounded planning repair", async (t) => {
+  const p = await setup(t, "library");
+  const generate = p.provider.generate.bind(p.provider);
+  let attempts = 0;
+  let repairDiagnostic = "";
+  p.provider.generate = async (request) => {
+    const result = await generate(request);
+    if ((request.input as any).stage === "implement") {
+      attempts++;
+      if (attempts === 1) {
+        (result.output as any).unsupported = [{ rule: "B1", reason: "Needs unsupported executable operation" }];
+      } else {
+        repairDiagnostic = String((request.input as any).repair ?? "");
+      }
+    }
+    return result;
+  };
+  const status = await p.submit();
+  assert.equal(attempts, 2);
+  assert.match(repairDiagnostic, /Unsupported executable operation: rule B1/);
+  assert.match(status.note!, /Locally verified/);
+});
+test("M03b explicit rejection is a generic terminal flow with no service or business-state mutation", async (t) => {
+  const p = await setup(t, "library");
+  const status = await p.submit();
+  assert.match(status.note!, /Locally verified/);
+  const code = p.runtime.active()!.implementation().artifacts.load(root);
+  const plan = structuredClone(code.plan);
+  plan.flows.push({
+    id: "invalid-quantity",
+    kind: "copy.request",
+    dedupe: "reservation",
+    when: { op: "lt", a: { from: "input", path: ["stock"] }, b: 0 },
+    unless: false,
+    summary: "Rejected invalid quantity",
+    steps: [{ id: "reject-negative", rule: "B1", type: "reject", summary: "Stock must be nonnegative" }],
+  });
+  validatePlan(code.m, plan, p.local.policy);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reject-flow-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let serviceCalls = 0;
+  const call = p.local.fake();
+  const open = () => new Engine(
+    path.join(dir, "state.json"),
+    p.local.policy,
+    () => ({ ...code, plan }),
+    async (tool, args) => { serviceCalls++; return call(tool, args); },
+    () => true,
+  );
+  let engine = open();
+  engine.initializeSubjects([{ subject: "Novel", values: { remaining: 4 } }]);
+  const input = { ...reservation("negative-stock", -1), product_id: code.m.productId };
+  const first = await engine.deliver(root, input);
+  assert.deepEqual(first, {
+    status: "rejected",
+    summary: "Stock must be nonnegative",
+    served_by_version: root,
+  });
+  assert.equal(serviceCalls, 0);
+  assert.deepEqual(engine.db.subjects[hash("Novel")], { remaining: 4 });
+
+  engine = open();
+  const sameBusinessRequest = {
+    ...input,
+    request_id: "negative-stock-retry-with-new-delivery-id",
+  };
+  assert.deepEqual(await engine.deliver(root, sameBusinessRequest), first);
+  assert.equal(serviceCalls, 0);
+  assert.deepEqual(engine.db.subjects[hash("Novel")], { remaining: 4 });
 });
 test("M04 only explicit conflict-specific correction can resolve a conflict", async (t) => {
   const p = await active(t);
@@ -282,6 +354,90 @@ test("M11 library inventory and waitlist use the same runtime", async (t) => {
     p.effects.map((e) => e[0]),
     ["book_hold", "queue_join"],
   );
+});
+test("M11a business identity is independent of delivery IDs and survives restart", async (t) => {
+  const p = await active(t, "library");
+  const input = reservation("business-1", 2);
+  const first = await p.deliver(input);
+  assert.equal(first.status, "handled");
+  const callCount = p.effects.length;
+  const replay = await p.deliver({ ...input, request_id: "different-delivery-id" });
+  assert.deepEqual(
+    { status: replay.status, summary: replay.summary, served_by_version: "served_by_version" in replay ? replay.served_by_version : undefined },
+    { status: first.status, summary: first.summary, served_by_version: "served_by_version" in first ? first.served_by_version : undefined },
+  );
+  assert.equal(p.effects.length, callCount);
+  const conflict = await p.deliver({
+    ...input,
+    request_id: "conflicting-business-delivery",
+    payload: { ...(input.payload as Record<string, unknown>), stock: 1 },
+  });
+  assert.equal(conflict.status, "rejected");
+  assert.match(conflict.summary ?? "", /conflicting business/i);
+  assert.equal(p.effects.length, callCount);
+  assert.equal(p.effects[0]?.[1].idempotency_key, "business-1");
+  assert.equal(p.engine.db.subjects[hash("Novel")]?.remaining, 1);
+});
+test("M11b service result references update state only after confirmed success", async (t) => {
+  const p = await active(t, "library");
+  const candidate = structuredClone(p.code);
+  candidate.plan.flows.find((f) => f.id === "hold")!.steps.push({
+    id: "record-confirmation",
+    rule: "B1",
+    type: "set",
+    key: "confirmed",
+    value: { from: "result", path: ["ok"] },
+  });
+  assert.doesNotThrow(() => validatePlan(candidate.m, candidate.plan, p.local.policy));
+  const invalidResult = structuredClone(candidate.plan);
+  const last = invalidResult.flows.find((f) => f.id === "hold")!.steps.at(-1)!;
+  assert.equal(last.type, "set");
+  if (last.type === "set") last.value = { from: "result", path: ["not_in_service_contract"] };
+  assert.throws(() => validatePlan(candidate.m, invalidResult, p.local.policy), /Invalid service result reference/);
+  const missingBusinessBinding = structuredClone(candidate.plan);
+  delete missingBusinessBinding.flows.find((f) => f.id === "hold")!.dedupe;
+  assert.throws(() => validatePlan(candidate.m, missingBusinessBinding, p.local.policy), /business deduplication/);
+  const file = path.join(p.storageDir, "result-reference-state.json");
+  let fail = false;
+  const service = p.local.fake();
+  const calls: string[] = [];
+  const engine = new Engine(
+    file,
+    p.local.policy,
+    () => candidate,
+    async (tool, args) => {
+      calls.push(tool);
+      if (fail) throw Error("uncertain");
+      return service(tool, args);
+    },
+    () => true,
+  );
+  const successful = await engine.deliver(root, {
+    ...reservation("confirmed-result", 2),
+    product_id: candidate.m.productId,
+  });
+  assert.equal(successful.status, "handled");
+  assert.equal(engine.db.subjects[hash("Novel")]?.confirmed, true);
+  const restarted = new Engine(file, p.local.policy, () => candidate, async (tool, args) => {
+    calls.push(tool);
+    if (fail) throw Error("uncertain");
+    return service(tool, args);
+  }, () => true);
+  assert.deepEqual(await restarted.deliver(root, {
+    ...reservation("confirmed-result", 2),
+    request_id: "replay-after-restart",
+    product_id: candidate.m.productId,
+  }), successful);
+  assert.equal(calls.length, 1);
+
+  fail = true;
+  const failed = await restarted.deliver(root, {
+    ...reservation("failed-result", 2),
+    product_id: candidate.m.productId,
+  });
+  assert.equal(failed.status, "rejected");
+  assert.equal(restarted.db.subjects[hash("Novel")]?.confirmed, true);
+  assert.equal(calls.length, 2);
 });
 test("M12 expired build and blocked mold cannot reach planning", async (t) => {
   const p = await active(t);

@@ -792,6 +792,35 @@ Review and commit locally when ready. The explicit paths restrict staging to thi
 - The actual end-to-end run is intentionally not started. It requires the operator to invoke the documented command and enter `RUN E2E USD 50 Lozaashenafi/harness-library-e2e-test`; immediately before publishing, it requires a second exact `PUBLISH <owner>/<repo> <package-fingerprint>` confirmation.
 - Local holdout examination is not external certification, and a GitHub push would not be application deployment.
 
+## Generic executable-plan correction (2026-12-19)
+
+### Root cause from the latest real Claude proposal
+
+- The failed run was `e2e-run-cc2cbf08-dae1-4464-9508-a2d014459316`, product/order `e2e-order-cc2cbf08-dae1-4464-9508-a2d014459316`. It had one accepted, ready mold and failed before an executable version existed.
+- All four unsupported entries named rule `B1` (`Reserve or enqueue`): replay the outcome for a repeated reservation ID; update state after confirmed `book_hold`; keep an uncertain result pending without an alternate mutation; reject negative stock before a service call.
+- The planner misunderstood existing semantics for three items. The interpreter already executes steps in order; it advances beyond a call only after a trusted output schema and success field pass, then allows a `set` to read the prior service result. A failed or uncertain call terminates the flow and persists the intent. A delivery with no matching flow is rejected before any service call or state change. Those do not need a domain-specific executable construct.
+- The genuine generic gap was business-operation deduplication distinct from transport `request_id`. The runtime had transport replay and event replay, but no separately trusted payload binding guaranteeing a stable business key, outcome replay across different request IDs, and the same service idempotency key. The old builder converted the model's `unsupported` list to `ModelFailure("configuration")`, which hid the cause as “Model configuration.”
+
+### Changes
+
+- The planner now receives explicit, domain-neutral semantics and constraints for flows, typed expressions, state, result references, approvals, schedules, precedence, delivery replay, business identity and safe failure behavior. It receives no finished client plan or holdout cases.
+- Added optional trusted `Policy.businessKeys` and `Capability.idempotencyKey`. A plan must bind `flow.dedupe` to the exact trusted string field; a business-idempotent service cannot be called without that policy. The engine persists a business identity and response separately from request fingerprints, checks payload conflicts, replays stored outcomes across different request IDs and uses the trusted business value as the service key when configured. Uncertain operations remain non-successful and are not retried by a new delivery.
+- Static validation now checks service-result references against the preceding trusted service output schema. Existing sequential state writes remain gated by a confirmed service result.
+- Planning diagnostics distinguish unsupported operations, missing contracts, authorization failures, evidence mismatches, rule coverage, invalid plan structure, model configuration/budget, truncation, timeout, cancellation and transport errors. Unsupported proposals receive only the existing single bounded repair per build.
+- Added a same-run continuation command: `npm run integration:end-to-end -- --resume-accepted-mold`. It selects only an active persisted run with an accepted mold and no executable version, uses its original order/run/product IDs, does not repeat order submission or discovery, preserves the combined budget ledger, subtracts prior OpenRouter requests, and allows only one continuation per run. It requires enough remaining OpenRouter calls for the six delivery checks. It never resumes a candidate that already proceeded to an executable version.
+- `simulator/products.ts` changes only the trusted fictional library policy and its scripted fixture plan to exercise this new generic business-key capability. The generic engine contains no library, maintenance or appointment branches.
+
+### Local regression evidence
+
+- New implementation tests cover cross-delivery-ID business replay, conflicting business-key payloads, stable service idempotency key, restart replay, success-gated service-result state, failed service responses, bounded planning repair and invalid service-result references.
+- New `tests/integration-resume.test.ts` verifies exact persisted-run selection and rejects a second planning continuation. Existing examination tests still run maintenance, library and appointment through the shared execution path.
+- Final validation results are recorded after rerunning the full suite below. No test assertions were removed.
+
+### Live acceptance status
+
+- The prior real run's actual model operations are recorded above. The new generic planner/runtime change has not yet been sent to Claude or OpenRouter. No GitHub mutation, repository creation, application commit or push has occurred, and no Sim Hours attempt has been started.
+- Current `.env` preflight reports `OpenRouter request ceiling unavailable`; its configured Claude output limit is 16,384 tokens, and its repository name is `harness-integration-test`. No credentials were printed or changed. An end-to-end retry must use the approved private `Lozaashenafi/harness-library-e2e-test` destination and a supported OpenRouter ceiling, and set the output-token limit required by the existing bounded runner. The retry must remain within the persistent combined ledger and receive the interactive spend confirmation. GitHub creation remains separately paused for exact package fingerprint confirmation.
+
 ```sh
 git status --short --branch
 git diff --check
@@ -802,3 +831,35 @@ git diff --cached --stat
 git diff --cached
 git commit -m "Stabilize Factory runtime, isolate runs and reconcile Halden payments"
 ```
+# Generic planner/runtime correction and real continuation result — 2026-12-19
+
+## Diagnosis
+
+The accepted real-model mold was complete and evidence-backed. The real Claude output did not omit evidence and the trusted library service contracts were present. It correctly described the positive-stock `book_hold`, zero-stock `queue_join`, success-only inventory decrement, business duplicate replay, and fail-closed handling. The sole latest unsupported item was B1's explicit negative-stock rejection response. The executable DSL had no terminal rejection instruction, so the proposal reported this unsupported instead of approximating it. The runtime already rejected unmatched events without a mutation, but that host default did not let the plan express the evidenced response summary. The earlier 2026-12-19 07:19 plan attempt had consumed the single repair allowance; the 08:49 resumed plan consumed the second permitted planning request. Attempting a third call would exceed the persisted per-order planning-call bound. The workflow consequently reported `Model budget failure`; this was a bounded call-count denial, not exhaustion of the combined-dollar ledger. The failure report preserved the detailed unsupported reason in the persisted plan artifact and sanitized proposal diagnostics.
+
+## Changes
+
+- Added a domain-neutral `reject` executable step with strict schema and terminal-flow validation.
+- Interpreter returns the declared structured rejection, persists it, and stops before tools or state changes.
+- Planner prompt documents explicit rejection versus host unmatched-event handling.
+- If a bounded repair cannot be reserved, build diagnostics now retain the original plan issue alongside the budget/call-limit reason.
+- Added M03b implementation regression for negative inventory: no service call, no state mutation, persisted state, and replay under a new delivery ID.
+- Existing simulator service policies were not expanded for this correction; test uses its existing library contract.
+
+## Real paid continuation
+
+- Reused run `e2e-run-cc2cbf08-dae1-4464-9508-a2d014459316`, product/order `e2e-order-cc2cbf08-dae1-4464-9508-a2d014459316`, accepted mold `1.0.0`.
+- Claude: one additional real request returned a proposal; earlier discovery and first planning requests are retained in the same conversation ledger. Provider-reported usage for the additional planning response: 10,453 input tokens and 1,186 output tokens; no provider-reported USD cost was supplied.
+- OpenRouter: no requests in this continuation; previous order/poll records were reused. No repeated external mutation.
+- The $50 combined, $40 internal, $10 external ceilings were unchanged. Persisted reservations after the attempt were $27.254503 total ($27.224739 internal, $0.029764 external); provider-reported costs in ledger: $0 internal and $0.000383 external. The Claude amount is not a cost report.
+- GitHub: one authenticated-account read-only check; zero repository creation/push mutations.
+- Stopped at executable planning. No development verification, holdout examination, activation, delivery test, package, secret scan, or GitHub publication succeeded in this attempt.
+- No credentials or `.env` settings were edited. No Sim Hours service was contacted.
+
+## Local verification
+
+After the correction, `npm run build`, `npm run build -- --noEmit`, `npm test` (213/213), `npm run relay:test` (18/18), `npm run test:simulation` (9/9 scenarios, 84/84 checks), and milestone type checks M3–M6 passed. Standalone suites passed: discovery 30/30, implementation 36/36, examination 14/14, packaging 5/5, publishing 9/9. `git diff --check` passed. These are local scripted/regression results and do not substitute for Claude planning, holdout examination or publishing.
+
+## Remaining blocker
+
+The accepted mold's persisted order-level planning allowance is exhausted (two planning proposals). The corrected `reject` operation is now available, but a new Claude executable proposal is required to use it. This workflow does not bypass the persisted call limit or dispatch an unreserved request. The latest real run therefore remains failed-closed and is not eligible for activation or publication. A fresh authorized planning attempt must use a lifecycle that preserves the same combined dollar ledger and applies a new explicit, bounded request allowance; no such retry was performed here.

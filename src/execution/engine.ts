@@ -100,6 +100,8 @@ const job = z.object({
     .optional(),
   status: z.enum(["running", "waiting", "uncertain", "handled", "rejected"]),
   summary: z.string(),
+  businessKey: z.string().optional(),
+  businessId: z.string().optional(),
 });
 const replay = z.object({
   status: z.enum(["handled", "rejected", "deferred"]),
@@ -107,6 +109,11 @@ const replay = z.object({
   served_by_version: z.string().optional(),
 });
 const database = z.object({
+  business: z.record(z.string(), z.object({
+    signature: z.string().length(64),
+    jobId: z.string().length(64),
+    result: replay.optional(),
+  })).default({}),
   fingerprints: z.record(z.string(), z.string().length(64)).default({}),
   holds: z.record(z.string(), z.string()).default({}),
   replays: z.record(z.string(), replay).default({}),
@@ -150,7 +157,7 @@ export class Engine {
     this.db = database.parse(
       fs.existsSync(file)
         ? JSON.parse(fs.readFileSync(file, "utf8"))
-        : { schema: 1, jobs: {}, subjects: {}, events: {} },
+        : { schema: 1, jobs: {}, subjects: {}, events: {}, business: {} },
     );
   }
   initializeSubjects(initial: ReadonlyArray<{ subject: string; values: Values }>) {
@@ -211,6 +218,31 @@ export class Engine {
         )?.payload;
         const payload = check(schema, d.payload);
         const subject = String(payload[this.policy.subject[d.kind]!]);
+        const businessField = this.policy.businessKeys?.[d.kind];
+        const businessId = businessField ? String(payload[businessField]) : undefined;
+        const businessKey = businessId
+          ? hash(JSON.stringify([m.runId, m.productId, d.kind, subject, businessId]))
+          : undefined;
+        const businessSignature = businessId ? fingerprint([d.kind, subject, payload]) : undefined;
+        if (businessKey && businessSignature) {
+          const previousBusiness = this.db.business[businessKey];
+          if (previousBusiness) {
+            const previousJob = this.db.jobs[previousBusiness.jobId];
+            const result = previousBusiness.signature === businessSignature
+              ? previousBusiness.result ?? (previousJob ? this.outcome(previousJob) : {
+                  status: "rejected" as const,
+                  summary: "Business operation outcome requires reconciliation",
+                })
+              : {
+                  status: "rejected" as const,
+                  served_by_version: version,
+                  summary: "Conflicting business operation identity",
+                };
+            this.db.replays[id] = result;
+            this.save();
+            return result;
+          }
+        }
         const safety = this.policy.safety;
         const hazard = safety?.kind === d.kind && payload[safety.flag] === true;
         const eventId = payload[this.policy.event[d.kind]!];
@@ -278,10 +310,14 @@ export class Engine {
           status: "running",
           result: {},
           summary: "Processing",
+          businessKey,
+          businessId,
         });
         started = true;
         if (safetyOnly) this.db.holds[hash(subject)] = id;
         this.db.jobs[id] = j;
+        if (businessKey && businessSignature)
+          this.db.business[businessKey] = { signature: businessSignature, jobId: id };
         this.db.events[event] = id;
         this.save();
         return this.run(d.request_id, j);
@@ -372,7 +408,16 @@ export class Engine {
           rule: s.rule,
         };
         const ctx = { input: j.input, state, result: j.result };
-        if (s.type === "set") {
+        if (s.type === "reject") {
+          j.status = "rejected";
+          j.summary = s.summary;
+          j.index++;
+          j.first ??= this.outcome(j);
+          this.save();
+          const result = this.outcome(j);
+          this.finishBusiness(j, result);
+          return result;
+        } else if (s.type === "set") {
           if (["due", "last", "locked"].includes(s.key)) throw Error("Reserved state");
           state[s.key] = evaluate(s.value, ctx);
         } else if (s.type === "interval") {
@@ -396,9 +441,9 @@ export class Engine {
               }))
           )
             throw Error("Forbidden");
-          const stable = hash(
-            JSON.stringify([m.runId, m.productId, j.version, delivery, flow.id, s.id]),
-          );
+        const stable = c.idempotencyKey === "business"
+          ? z.string().min(1).max(500).parse(j.businessId)
+          : hash(JSON.stringify([m.runId, m.productId, j.version, delivery, flow.id, s.id]));
           const args: Values = Object.fromEntries(
             Object.entries(s.args).map(([k, x]) => [k, evaluate(x, ctx)]),
           );
@@ -479,7 +524,11 @@ export class Engine {
         j.index++;
         this.save();
         this.completedStep?.(step);
-        if (j.status === "waiting") return this.outcome(j);
+        if (j.status === "waiting") {
+          const result = this.outcome(j);
+          this.finishBusiness(j, result);
+          return result;
+        }
       }
       if (j.safetyOnly) {
         j.status = "rejected";
@@ -500,6 +549,15 @@ export class Engine {
     }
     j.first ??= this.outcome(j);
     this.save();
-    return this.outcome(j);
+    const result = this.outcome(j);
+    this.finishBusiness(j, result);
+    return result;
+  }
+  private finishBusiness(j: Job, result: DeliveryHandlerResult) {
+    if (j.businessKey) {
+      const record = this.db.business[j.businessKey];
+      if (record) record.result = replay.parse(result);
+      this.save();
+    }
   }
 }

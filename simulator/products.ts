@@ -24,7 +24,11 @@ function schema(fields: Record<string, "string" | "integer" | "boolean">): Contr
 const fault = schema({ asset: "string", fault_id: "string", hazard: "boolean" });
 const tick = schema({ asset: "string", tick: "string" });
 const book = schema({ isbn: "string", reservation: "string", stock: "integer" });
-function capability(keys: string[], mode: Capability["mode"] = "write"): Capability {
+function capability(
+  keys: string[],
+  mode: Capability["mode"] = "write",
+  idempotencyKey: Capability["idempotencyKey"] = "delivery",
+): Capability {
   return {
     input: schema({
       ...Object.fromEntries(keys.map((k) => [k, "string"])),
@@ -35,6 +39,7 @@ function capability(keys: string[], mode: Capability["mode"] = "write"): Capabil
     ),
     mode,
     idempotent: true,
+    idempotencyKey,
     success: "ok",
     bindings: Object.fromEntries(keys.map((k) => [k, k])),
   };
@@ -46,6 +51,7 @@ function contracts(library: boolean): Policy {
       guardId: "library-stock-v1",
       publicationRules: { B1: "fulfill" },
       requirements: { "Reserve or enqueue": "B1" },
+      businessKeys: { "copy.request": "reservation" },
       constraints: ["Stock cannot be negative"],
       schedules: {},
       approvals: {},
@@ -54,8 +60,8 @@ function contracts(library: boolean): Policy {
       subject: { "copy.request": "isbn" },
       event: { "copy.request": "reservation" },
       tools: {
-        book_hold: capability(["isbn", "reservation"]),
-        queue_join: capability(["isbn", "reservation"]),
+        book_hold: capability(["isbn", "reservation"], "write", "business"),
+        queue_join: capability(["isbn", "reservation"], "write", "business"),
       },
       guard: libraryGuard,
     };
@@ -191,6 +197,7 @@ export function propose(m: Mold): Plan {
         {
           id: "hold",
           kind,
+          dedupe: "reservation",
           when: { op: "gt", a: ref("stock"), b: 0 },
           unless: false,
           summary: "Held",
@@ -208,6 +215,7 @@ export function propose(m: Mold): Plan {
         {
           id: "wait",
           kind,
+          dedupe: "reservation",
           when: { op: "eq", a: ref("stock"), b: 0 },
           unless: false,
           summary: "Queued",

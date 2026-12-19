@@ -43,6 +43,7 @@ export function check(schema: unknown, value: unknown) {
 }
 const fields = { id: key, rule: key };
 const step = z.discriminatedUnion("type", [
+  z.strictObject({ ...fields, type: z.literal("reject"), summary: z.string().min(1).max(200) }),
   z.strictObject({ ...fields, type: z.literal("set"), key, value: expression }),
   z.strictObject({
     ...fields,
@@ -66,6 +67,9 @@ export const plan = z.strictObject({
       z.strictObject({
         id: key,
         kind: z.string().min(1).max(100),
+        // Domain operation identity is distinct from transport request_id.
+        // Only a trusted policy can nominate the payload field.
+        dedupe: key.optional(),
         when: expression,
         unless: expression,
         steps: z.array(step).min(1).max(12),
@@ -82,6 +86,7 @@ export type Capability = {
   output: Contract;
   mode: "read" | "write" | "approval" | "escalate";
   idempotent: boolean;
+  idempotencyKey?: "delivery" | "business";
   success: string;
   // Bind arguments to input fields to prevent subject substitution.
   bindings: Record<string, string>;
@@ -93,6 +98,7 @@ export type Policy = {
   publicationRules?: Record<string, "fulfill" | "prevent">;
   deliveries: Record<string, Contract>;
   requirements: Record<string, string>;
+  businessKeys?: Record<string, string>;
   constraints: string[];
   schedules: Record<string, { kind: string; rule: string }>;
   approvals: Record<string, string>;
@@ -211,6 +217,13 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
   for (const flow of a.flows) {
     unique(flow.id);
     const input = contract.parse(kinds.find((d) => d.kind === flow.kind)?.payload);
+    const businessField = p.businessKeys?.[flow.kind];
+    if (
+      (businessField && (input.properties[businessField]?.type !== "string" || flow.dedupe !== businessField)) ||
+      (!businessField && flow.dedupe)
+    )
+      throw Error("Authorization failure: business deduplication must match trusted delivery policy");
+    let resultContract: Contract | undefined;
     function validateRefs(expr: Expr) {
       if (typeof expr !== "object") return;
       if ("op" in expr) {
@@ -221,6 +234,11 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
         (expr.path.length !== 1 || !Object.hasOwn(input.properties, expr.path[0]!))
       )
         throw Error("Unknown input path");
+      else if (
+        expr.from === "result" &&
+        (!resultContract || expr.path.length !== 1 || !Object.hasOwn(resultContract.properties, expr.path[0]!))
+      )
+        throw Error("Invalid service result reference");
     }
     if (p.safety?.kind === flow.kind) {
       const safety = p.safety;
@@ -252,6 +270,8 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
       if (!rule) throw Error("Unknown rule");
       rules.add(rule.id);
       if (s.type === "set") validateRefs(s.value);
+      if (s.type === "reject" && flow.steps.at(-1) !== s)
+        throw Error("Invalid plan structure: rejection must terminate its flow");
       if (s.type === "set" && ["due", "last", "locked"].includes(s.key))
         throw Error("Reserved field");
       if (s.type === "interval" && !Object.values(p.schedules).some((d) => d.rule === s.rule))
@@ -261,6 +281,8 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
       if ("tool" in s) {
         Object.values(s.args).forEach(validateRefs);
         const c = authorize(m, p, s.tool);
+        if (c.idempotencyKey === "business" && !businessField)
+          throw Error("Authorization failure: business idempotency requires trusted business identity");
         tools.add(s.tool);
         if (c.rule && c.rule !== s.rule) throw Error("Wrong capability rule");
         if (
@@ -297,6 +319,7 @@ export function validatePlan(m: Mold, value: unknown, p: Policy) {
         }
         if (rule.approvals.length && c.mode === "write" && !c.protectedBy && c.lock !== "acquire")
           throw Error("Unprotected action");
+        resultContract = c.output;
       }
     }
     if (
