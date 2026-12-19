@@ -397,7 +397,7 @@ test("unknown client and revision through runtime never activate or notify a rel
   assert.ok(manager.submitOrder(p.order).accepted);
   const ctx = runtime.active()!;
   await ctx.orders.waitForIdle();
-  assert.match(manager.getOrderStatus("desk")!.note!, /Implementation requires/);
+  assert.match(manager.getOrderStatus("desk")!.note!, /trusted implementation profile/);
   assert.ok(manager.submitOrder(p.change).accepted);
   await ctx.orders.waitForIdle();
   const [base, candidate] = new MoldStore(ctx.dir, p.order).history();

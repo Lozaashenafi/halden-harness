@@ -32,10 +32,27 @@ type Binding = z.infer<typeof binding>;
 const manifest = z.object({
   version: z.literal(1),
   active: binding.nullable(),
+  additional: z.array(binding).default([]),
   closed: z.array(z.string()),
   priorSecrets: z.array(z.string()),
 });
+type RuntimeManifest = z.infer<typeof manifest>;
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const MAX_OPEN_RUNS = 4;
+
+function rejectOrder(o: OrderInput, reason: string, message: string, product: string) {
+  // Keep identifiers and world credentials out of logs. Short hashes let
+  // operators correlate a rejection with a local order record safely.
+  console.warn(JSON.stringify({
+    event: "factory_submit_order_rejected",
+    reason,
+    kind: o.kind,
+    run_ref: hash(o.run_id).slice(0, 12),
+    order_ref: hash(o.order_id).slice(0, 12),
+    product_ref: hash(product).slice(0, 12),
+  }));
+  return { accepted: false, message };
+}
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -54,40 +71,58 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-// One open Factory run and one product per endpoint. Directory boundaries
-// isolate all manager keys, including callbacks still holding an old instance.
+// Run directories isolate all manager keys and callbacks. A primary assignment
+// context is retained while bounded, additional Factory check runs use separate
+// managers and directories.
 export function createProductionRuntime({
   storageDir = storageRoot(),
   now = Date.now,
   discovery,
   local,
   examination,
+  factoryRelease = false,
+  allowInsecureLocalWorld = false,
 }: {
   storageDir?: string;
   now?: () => number;
   local?: LocalProfile;
   discovery?: Options;
   examination?: ExaminationConfig;
+  factoryRelease?: boolean;
+  /** Opt in only for local loopback fixture services. */
+  allowInsecureLocalWorld?: boolean;
 } = {}) {
   const root = path.join(storageDir, "runtime-v1");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const file = path.join(root, "runs.json");
   let state = fs.existsSync(file)
     ? manifest.parse(JSON.parse(fs.readFileSync(file, "utf8")))
-    : { version: 1 as const, active: null, closed: [] as string[], priorSecrets: [] as string[] };
-  const save = (active: Binding | null) => {
-    const closed = state.active ? [...state.closed, state.active.run] : state.closed;
-    const next = {
-      version: 1 as const,
-      active,
-      closed,
-      priorSecrets: state.active?.secretHash
-        ? [...state.priorSecrets, state.active.secretHash]
-        : state.priorSecrets,
-    };
+    : {
+        version: 1 as const,
+        active: null,
+        additional: [] as Binding[],
+        closed: [] as string[],
+        priorSecrets: [] as string[],
+      };
+  const persist = (next: RuntimeManifest) => {
     fs.writeFileSync(file + ".tmp", JSON.stringify(next), { mode: 0o600 });
     fs.renameSync(file + ".tmp", file);
     state = next;
+  };
+  const savePrimary = (active: Binding | null) =>
+    persist({ ...state, active });
+  const saveAdditional = (additional: Binding[]) =>
+    persist({ ...state, additional });
+  const markClosed = (run: string, secretHash?: string) => {
+    persist({
+      ...state,
+      active: state.active?.run === run ? null : state.active,
+      additional: state.additional.filter((item) => item.run !== run),
+      closed: state.closed.includes(run) ? state.closed : [...state.closed, run],
+      priorSecrets: secretHash && !state.priorSecrets.includes(secretHash)
+        ? [...state.priorSecrets, secretHash]
+        : state.priorSecrets,
+    });
   };
   const tasks = new Set<Promise<unknown>>();
   function track<T>(p: Promise<T>) {
@@ -110,6 +145,9 @@ export function createProductionRuntime({
       workflowStore,
       discovery,
       local,
+      examination,
+      factoryRelease,
+      allowInsecureLocalWorld,
       signal: cancel.signal,
     });
     let orders!: OrderManager;
@@ -118,6 +156,14 @@ export function createProductionRuntime({
       const productId = order.product_id;
       const original = orders.originalOrder(productId);
       if (!original) throw new Error("Change order has no parent product order.");
+      if (
+        original.world.mcp_url !== order.world.mcp_url ||
+        original.world.app_token !== order.world.app_token ||
+        original.world.webhook_secret !== order.world.webhook_secret
+      )
+        throw new Error("Change does not match bound world.");
+      if (original.client_name !== order.client_name)
+        throw new Error("Change does not match the bound product client.");
       const acceptedMold = new MoldStore(dir, order)
         .history()
         .some((m) => m.disposition === "accepted" && m.client === order.client_name);
@@ -126,8 +172,24 @@ export function createProductionRuntime({
         if (cancel.signal.aborted) throw new Error("Run cancelled before change processing.");
         if (workflowStore.needsReconciliation())
           throw new Error("Change blocked by unresolved release reconciliation.");
-        if (orders.canChange(productId, acceptedMold, order.client_name, order.order_id))
+        if (orders.canChange(productId, acceptedMold, order.client_name, order.order_id)) {
+          // A change is accepted at the Factory boundary as soon as its
+          // envelope and run/product binding are valid. Requirements such as
+          // an active root executable are processing prerequisites, so check
+          // them here after the parent has become ready rather than rejecting
+          // the asynchronous Factory order submission.
+          if (local && original.client_name.trim() !== "Halden Trail") {
+            let activeVersion: string | null;
+            try {
+              activeVersion = new Artifacts(dir, original, local).active();
+            } catch {
+              throw new Error("Local activation unavailable for change processing.");
+            }
+            if (activeVersion !== "1.0.0")
+              throw new Error("Local changes require the active root specification.");
+          }
           return;
+        }
 
         const parent = orders.getOrder(original.order_id);
         if (!parent || parent.state === "failed")
@@ -157,10 +219,10 @@ export function createProductionRuntime({
     function createGeneric() {
       if (b.examinationRequired && !examination) throw Error("Examiner configuration required");
       const original = orders.originalOrder(b.product);
-      if (!original || !local || original.client_name.trim() === "Halden Trail")
+      if (!original || !local)
         throw Error("Local implementation unavailable");
       const artifacts = new Artifacts(dir, original, local);
-      const valid = () => active()?.orders === orders && !cancel.signal.aborted;
+      const valid = () => contextForRun(b.run)?.orders === orders && !cancel.signal.aborted;
       const gate = examination && new ReleaseGate(artifacts, examination, valid, now, b.expires);
       const engine = artifacts.engine(
         valid,
@@ -181,31 +243,59 @@ export function createProductionRuntime({
     return { orders, app, deliveries, products, b, workflowStore, dir, cancel, implementation };
   }
   let current = state.active && state.active.expires > now() ? open(state.active) : undefined;
+  const additional = new Map<string, ReturnType<typeof open>>();
+  for (const run of state.additional) {
+    if (run.expires > now() && run.run !== current?.b.run) additional.set(run.run, open(run));
+  }
+  function contextForRun(run: string) {
+    if (current?.b.run === run && current.b.expires > now()) return current;
+    const context = additional.get(run);
+    return context && context.b.expires > now() ? context : undefined;
+  }
+  function contexts() {
+    return [current, ...additional.values()].filter(
+      (context): context is NonNullable<typeof context> => !!context && context.b.expires > now(),
+    );
+  }
   function active() {
-    return current && current.b.expires > now() ? current : undefined;
+    if (current && current.b.expires > now()) return current;
+    const remaining = [...additional.values()].filter((context) => context.b.expires > now());
+    return remaining.length === 1 ? remaining[0] : undefined;
+  }
+  function activeExecutable(context: ReturnType<typeof open>) {
+    try {
+      const candidate = context.implementation();
+      return candidate.artifacts.active() ? candidate : undefined;
+    } catch {
+      return undefined;
+    }
   }
   function closeRun(run: string) {
-    if (state.active?.run !== run) throw new Error("Run is not active");
-    current?.cancel.abort();
-    if (current) track(current.orders.waitForIdle());
-    save(null);
-    current = undefined;
+    const context = contextForRun(run);
+    if (!context) throw new Error("Run is not active");
+    context.cancel.abort();
+    track(context.orders.waitForIdle());
+    if (current === context) current = undefined;
+    additional.delete(run);
+    markClosed(run, context.b.secretHash);
   }
   function submitOrder(o: OrderInput) {
     const expires = Date.parse(o.world.expires_at);
     const product = o.product_id ?? o.order_id;
     if (["__proto__", "constructor", "prototype"].some((id) => id === o.order_id || id === product))
-      return { accepted: false, message: "Reserved identifier" };
-    if (!Number.isFinite(expires) || expires <= now() || state.closed.includes(o.run_id))
-      return { accepted: false, message: "Invalid or closed run" };
-    if (state.active && state.active.expires <= now()) closeRun(state.active.run);
-    if (!current) {
-      if (
-        o.kind !== "new_product" ||
-        state.closed.includes(o.run_id) ||
-        fs.existsSync(path.join(root, hash(o.run_id)))
-      )
-        return { accepted: false, message: "Cannot reopen run" };
+      return rejectOrder(o, "reserved_identifier", "Reserved identifier", product);
+    if (!Number.isFinite(expires) || expires <= now())
+      return rejectOrder(o, "expired_or_invalid_order_expiry", "Invalid or expired order", product);
+    if (state.closed.includes(o.run_id))
+      return rejectOrder(o, "run_closed", "Run is closed", product);
+    let ctx = contextForRun(o.run_id);
+    if (!ctx) {
+      if (o.kind !== "new_product")
+        return rejectOrder(o, "change_run_not_active", "Change requires an active run binding", product);
+      if (fs.existsSync(path.join(root, hash(o.run_id))))
+        return rejectOrder(o, "stale_run_binding", "Run binding cannot be reopened", product);
+      if (contexts().length >= MAX_OPEN_RUNS)
+        return rejectOrder(o, "concurrent_run_limit", "Concurrent run limit reached", product);
       const b = {
         run: o.run_id,
         product,
@@ -213,49 +303,24 @@ export function createProductionRuntime({
         examinationRequired: examination ? (true as const) : undefined,
         secretHash: o.world.webhook_secret ? hash(o.world.webhook_secret) : undefined,
       };
-      const next = open(b);
-      save(b);
-      current = next;
-    }
-    if (current.b.run !== o.run_id) return { accepted: false, message: "Another run is active" };
-    const prior = current.orders.getOrder(o.order_id);
-    if (prior) return prior.acknowledgment;
-    const world = current.orders.getWorldForProduct(product);
-    if (
-      local &&
-      o.kind === "change" &&
-      current.orders.originalOrder(product)?.client_name.trim() !== "Halden Trail"
-    ) {
-      // M2 anchors all deltas to the accepted root. Refuse stale follow-ons before interviewing.
-      try {
-        if (current.implementation().artifacts.active() !== "1.0.0")
-          return {
-            accepted: false,
-            message: "Local changes require the active root specification",
-          };
-      } catch {
-        return { accepted: false, message: "Local activation unavailable" };
+      ctx = open(b);
+      if (!current && (!state.active || state.active.expires <= now())) {
+        current = ctx;
+        savePrimary(b);
+      } else {
+        additional.set(b.run, ctx);
+        saveAdditional([...state.additional.filter((item) => item.run !== b.run), b]);
       }
     }
-    if (
-      o.kind === "change" &&
-      world &&
-      (world.mcp_url !== o.world.mcp_url ||
-        world.app_token !== o.world.app_token ||
-        world.webhook_secret !== o.world.webhook_secret)
-    )
-      return { accepted: false, message: "Change does not match bound world" };
-    if (
-      o.kind === "change" &&
-      current.orders.originalOrder(product)?.client_name !== o.client_name
-    )
-      return { accepted: false, message: "Change does not match the bound product client" };
-    if (
-      current.b.product !== product ||
-      (o.kind === "new_product" && current.orders.getWorldForProduct(product))
-    )
-      return { accepted: false, message: "Invalid product or unresolved release" };
-    return current.orders.submitOrder(o);
+    if (ctx.b.run !== o.run_id)
+      return rejectOrder(o, "run_binding_mismatch", "Run binding mismatch", product);
+    const prior = ctx.orders.getOrder(o.order_id);
+    if (prior) return prior.acknowledgment;
+    if (ctx.b.product !== product)
+      return rejectOrder(o, "product_binding_mismatch", "Product does not match the active run", product);
+    if (o.kind === "new_product" && ctx.orders.getWorldForProduct(product))
+      return rejectOrder(o, "duplicate_product_root", "Product already has a root order", product);
+    return ctx.orders.submitOrder(o);
   }
   function bounded<T>(b: Binding, ms: number, fn: () => Promise<T>) {
     return track(
@@ -269,7 +334,21 @@ export function createProductionRuntime({
     );
   }
   function deliver(i: DeliverInput) {
-    const ctx = active();
+    const matches = contexts().filter((context) => context.b.product === i.product_id);
+    if (matches.length > 1)
+      return Promise.resolve({
+        request_id: i.request_id,
+        status: "rejected" as const,
+        summary: "Product identity is ambiguous across active runs.",
+      });
+    const ctx = matches[0];
+    const executable = ctx && activeExecutable(ctx);
+    if (ctx && executable && ctx.orders.canServe(i.product_id)) {
+      return bounded(ctx.b, 120000, async () => ({
+        request_id: i.request_id,
+        ...(await executable.engine.deliver(executable.artifacts.active()!, i)),
+      }));
+    }
     if (ctx && local && i.product_id === ctx.b.product && !ctx.orders.canServe(i.product_id)) {
       try {
         const { artifacts, engine } = ctx.implementation();
@@ -292,9 +371,17 @@ export function createProductionRuntime({
     return bounded(ctx.b, 120000, () => ctx.deliveries.deliver(i));
   }
   async function handleWebhook(event: ProductionWebhookEvent & { runId?: string }) {
-    const ctx = active();
-    if (!ctx || (event.runId && event.runId !== ctx.b.run) || (!event.runId && state.closed.length))
+    const ctx = event.runId ? contextForRun(event.runId) : active();
+    if (!ctx || (!event.runId && (additional.size > 0 || state.closed.length > 0)))
       throw new Error("Unbound webhook");
+    const executable = activeExecutable(ctx);
+    if (executable) {
+      if (factoryRelease && !ctx.orders.canServe(ctx.b.product))
+        throw Error("Generic application has not reached the Factory release stage.");
+      if (!local?.policy.approvalEvent || event.type !== local.policy.approvalEvent)
+        throw Error("Unsupported local callback");
+      return bounded(ctx.b, 10000, () => executable.engine.decide(event.data));
+    }
     if (local && !ctx.orders.canServe(ctx.b.product)) {
       if (!local.policy.approvalEvent || event.type !== local.policy.approvalEvent)
         throw Error("Unsupported local callback");
@@ -311,8 +398,16 @@ export function createProductionRuntime({
   return {
     orderManager: {
       submitOrder,
-      getOrderStatus: (id: string) => active()?.orders.getOrderStatus(id),
+      getOrderStatus: (id: string) => {
+        const found = contexts()
+          .map((context) => context.orders.getOrderStatus(id))
+          .filter((status): status is NonNullable<typeof status> => !!status);
+        if (found.length > 1)
+          return { state: "failed" as const, note: "Order identity is ambiguous across runs." };
+        return found[0];
+      },
     },
+    hasRun: (run: string) => !!contextForRun(run),
     packageProduct(version: string) {
       const ctx = active();
       const app = ctx?.implementation();
@@ -362,13 +457,14 @@ export function createProductionRuntime({
       ctx.implementation().artifacts.activate(version, expected);
     },
     uniqueWebhookSecret: (secret: string) =>
-      state.active?.secretHash === hash(secret) && !state.priorSecrets.includes(hash(secret)),
+      contexts().some((context) => context.b.secretHash === hash(secret)) &&
+      !state.priorSecrets.includes(hash(secret)),
     deliveryManager: { deliver },
     handleWebhook,
     closeRun,
     active,
     async shutdown() {
-      await current?.orders.waitForIdle();
+      await Promise.all(contexts().map((context) => context.orders.waitForIdle()));
       await Promise.allSettled([...tasks]);
     },
   };

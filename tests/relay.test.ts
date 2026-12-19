@@ -218,6 +218,86 @@ test("relay worker runs submit_order over relay", async () => {
   removeTempDir(dir);
 });
 
+test("repeated contract-check submission IDs replay persisted acknowledgment after restart", async () => {
+  const dir = makeTempDir();
+  let calls = 0;
+  const first = new OrderManager({
+    storageDir: dir,
+    processor: async (_order, { updateStatus }) => {
+      calls += 1;
+      updateStatus({ state: "live", release: "1.0.0" });
+    },
+  });
+  const input = newProductOrder({ order_id: "check-order_id", run_id: "check-run_id" });
+  const firstAck = first.submitOrder(input);
+  await first.waitForIdle();
+
+  const restarted = new OrderManager({ storageDir: dir, processor: async () => { calls += 1; } });
+  let response: { output?: unknown; error?: unknown } | undefined;
+  const worker = new RelayWorker({
+    relayUrl: "http://127.0.0.1:1/mcp",
+    relayKey: "local-test",
+    relayClient: {
+      ack: async () => undefined,
+      reply: async (_id: string, output: unknown, error: unknown) => { response = { output, error }; },
+      close: async () => undefined,
+    } as any,
+    context: {
+      orderManager: restarted,
+      deliveryManager: new DeliveryManager({ storageDir: dir }),
+    } as any,
+  });
+  await worker.processItem({
+    message_id: "check-root-message",
+    run_id: input.run_id,
+    kind: "call",
+    tool: "submit_order",
+    args: input,
+  });
+
+  assert.deepEqual(response?.output, firstAck);
+  assert.equal(response?.error, undefined);
+  assert.deepEqual(firstAck, { accepted: true, product_id: "check-order_id" });
+  assert.equal(calls, 1);
+
+  await worker.close();
+  removeTempDir(dir);
+});
+
+test("relay reply cache rejects a reused message ID with a different request", async () => {
+  let submitCalls = 0;
+  const replied: Array<{ output?: unknown; error?: unknown }> = [];
+  const worker = new RelayWorker({
+    relayUrl: "http://127.0.0.1:1/mcp",
+    relayKey: "local-test",
+    relayClient: {
+      ack: async () => undefined,
+      reply: async (_id: string, output: unknown, error: unknown) => { replied.push({ output, error }); },
+      close: async () => undefined,
+    } as any,
+    context: {
+      orderManager: { submitOrder: () => { submitCalls += 1; return { accepted: true, product_id: "p" }; } },
+      deliveryManager: { deliver: async () => ({ status: "rejected" }) },
+      hasRun: () => true,
+    } as any,
+  });
+  const first = {
+    message_id: "reused-message",
+    run_id: "same-run",
+    kind: "call",
+    tool: "submit_order",
+    args: newProductOrder({ run_id: "same-run" }),
+  };
+  await worker.processItem(first);
+  await assert.rejects(
+    worker.processItem({ ...first, args: newProductOrder({ run_id: "same-run", request_text: "changed" }) }),
+    /Conflicting relay message_id reuse/,
+  );
+  assert.equal(submitCalls, 1);
+  assert.equal(replied.length, 1);
+  await worker.close();
+});
+
 test("relay worker runs order_status over relay", async () => {
   const dir = makeTempDir();
   const orderManager = new OrderManager({ storageDir: dir, processor: async () => {} });

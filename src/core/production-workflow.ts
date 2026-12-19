@@ -1,5 +1,6 @@
-import { build } from "../implementation/builder.js";
+import { Artifacts, build } from "../implementation/builder.js";
 import type { LocalProfile } from "../verification/local-verifier.js";
+import { ReleaseGate, type ExaminationConfig } from "../examination/gate.js";
 import { discoverAndCompile, type Options } from "../discovery/engine.js";
 import { sanitizer } from "../discovery/conversation-store.js";
 import { ModelFailure } from "../models/provider.js";
@@ -53,8 +54,26 @@ type ProductionOrderProcessorOptions = {
   workflowStore?: ProductionWorkflowStore;
   discovery?: Options;
   local?: LocalProfile;
+  examination?: ExaminationConfig;
+  factoryRelease?: boolean;
+  allowInsecureLocalWorld?: boolean;
   signal?: AbortSignal;
 };
+
+function validateFactoryWorldTransport(mcpUrl: string, allowInsecureLocalWorld = false) {
+  let endpoint: URL;
+  try {
+    endpoint = new URL(mcpUrl);
+  } catch {
+    throw new Error("Factory world calls blocked: invalid MCP endpoint.");
+  }
+  if (endpoint.username || endpoint.password || endpoint.hash)
+    throw new Error("Factory world calls blocked: endpoint contains prohibited URL components.");
+  if (endpoint.protocol === "https:") return;
+  const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(endpoint.hostname);
+  if (allowInsecureLocalWorld && endpoint.protocol === "http:" && loopback) return;
+  throw new Error("Factory world calls blocked: background world operations require HTTPS.");
+}
 
 function isWorkflowProgress(value: unknown): value is WorkflowProgress {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -201,6 +220,14 @@ function releaseRecord(product_id: string, version: string) {
   };
 }
 
+function genericReleaseRecord(product_id: string, version: string) {
+  return {
+    product_id,
+    version,
+    notes: "Validated executable application; local development verification and configured local holdout passed. External independent examination and hosting are not claimed.",
+  };
+}
+
 function assertBuildComplete(
   result: WorldBuildCompleteResult,
   orderId: string,
@@ -239,11 +266,20 @@ export function createProductionOrderProcessor(
 
   return async (order, context) => {
     const { updateStatus } = context;
-    const factory = new WorldClient(order.world.mcp_url, order.world.factory_token);
-
     const halden =
       order.client_name.trim() === "Halden Trail" && process.env.HALDEN_COMPAT !== "off";
     const generic = !halden || !!options.discovery || process.env.DISCOVERY_MODE === "model";
+    // Do not dispatch a model request for an unfamiliar client when the host
+    // lacks its trusted executable/capability profile. A mold that cannot be
+    // safely built or released is not a useful production result. Explicitly
+    // injected providers remain available to deterministic local workflows.
+    if (!halden && !options.local && !options.discovery?.provider)
+      throw Error("Generic production build blocked: trusted implementation profile is required.");
+    // Factory contract checks can supply a synthetic world URL. Never send
+    // credentials or background mutations to a non-HTTPS external endpoint.
+    // Loopback HTTP is available only through an explicit local-test option.
+    validateFactoryWorldTransport(order.world.mcp_url, options.allowInsecureLocalWorld);
+    const factory = new WorldClient(order.world.mcp_url, order.world.factory_token);
     let discoveredPolicy: PolicyConfig | undefined;
     if (generic) {
       const progress = (note: string) =>
@@ -269,14 +305,19 @@ export function createProductionOrderProcessor(
           progress,
         });
       } catch (e) {
+        const diagnostic = e instanceof Error
+          ? String(sanitizer(order)(e.message)).replace(/\s+/g, " ").slice(0, 500)
+          : "Unknown discovery error";
         throw Error(
           e instanceof ModelFailure
             ? e.message
-            : "Discovery failed. Inspect local discovery evidence.",
+            : `Discovery failed (${e instanceof Error ? e.name : "Error"}): ${diagnostic}`,
         );
       }
       workflow.markStep(order.order_id, "discovery");
       if (!halden) {
+        if (!options.local)
+          throw Error("Generic production build blocked: trusted implementation profile is required.");
         await build(options.storageDir, order, result, options.local, {
           ...options.discovery,
           signal: AbortSignal.any(
@@ -284,10 +325,22 @@ export function createProductionOrderProcessor(
           ),
           progress: (note) => updateStatus({ state: "building", stage: "implement", note }),
         });
-        // Factory has no candidate state. Keep the release gate closed.
-        throw Error(
-          "Locally verified candidate " + result.version + ". External deployment unavailable.",
+        if (!options.factoryRelease)
+          throw Error(`Locally verified candidate ${result.version}. External deployment unavailable.`);
+        if (!options.examination)
+          throw Error("Generic Factory release blocked because no trusted holdout examiner is configured.");
+        await releaseGenericCandidate(
+          options.storageDir,
+          order,
+          result,
+          updateStatus,
+          factory,
+          workflow,
+          options.local,
+          options.examination,
+          options.signal,
         );
+        return;
       }
       if (!result.completeness.ready || result.parent)
         throw Error("Unsupported Halden mold. No activation.");
@@ -300,6 +353,116 @@ export function createProductionOrderProcessor(
 
     await processChangeOrder(order, updateStatus, factory, products, workflow);
   };
+}
+
+async function releaseGenericCandidate(
+  storageDir: string,
+  order: OrderInput,
+  mold: Mold,
+  updateStatus: OrderProcessorContext["updateStatus"],
+  factory: WorldClient,
+  workflow: ProductionWorkflowStore,
+  local: LocalProfile,
+  examination: ExaminationConfig,
+  signal?: AbortSignal,
+) {
+  const expires = Date.parse(order.world.expires_at);
+  const valid = () => !signal?.aborted && Number.isFinite(expires) && Date.now() < expires;
+  const artifacts = new Artifacts(storageDir, order, local);
+  const gate = new ReleaseGate(artifacts, examination, valid, Date.now, expires);
+  updateStatus({ state: "testing", stage: "evaluate", note: "Running independent local holdout examination." });
+  if (!workflow.hasStep(order.order_id, "holdout_examined")) {
+    const report = await gate.examine(mold.version);
+    if (!report.assessment.passed || report.assessment.safetyFailure)
+      throw Error("Holdout examination failed; no release was activated.");
+    gate.qualify(mold.version);
+    workflow.markStep(order.order_id, "holdout_examined", {
+      product_id: mold.productId,
+      version: mold.version,
+      previous_version: mold.parent ?? undefined,
+      release: genericReleaseRecord(mold.productId, mold.version),
+    });
+    workflow.markStep(order.order_id, "release_eligible", {
+      product_id: mold.productId,
+      version: mold.version,
+      release: genericReleaseRecord(mold.productId, mold.version),
+    });
+  } else {
+    const report = await gate.examine(mold.version);
+    if (!report.assessment.passed || report.assessment.safetyFailure)
+      throw Error("Persisted holdout examination is no longer valid.");
+    gate.qualify(mold.version);
+  }
+  if (!valid()) throw Error("Run expired before Factory release.");
+
+  updateStatus({ state: "testing", stage: "evaluate", note: "Resetting Factory practice services." });
+  if (!workflow.hasStep(order.order_id, "practice_reset")) {
+    await factory.call("practice_reset", {});
+    workflow.markStep(order.order_id, "practice_reset");
+  }
+
+  const expected = mold.parent ?? null;
+  if (mold.parent) {
+    if (
+      workflow.hasStep(order.order_id, "report_pending") &&
+      !workflow.hasStep(order.order_id, "change_live_reported")
+    )
+      throw Error("Unconfirmed release requires reconciliation; previous active version is preserved.");
+    if (!workflow.hasStep(order.order_id, "change_live_reported")) {
+      if (!valid()) throw Error("Run expired before reporting the change.");
+      updateStatus({ state: "deploying", stage: "deploy", note: `Reporting examined version ${mold.version}.` });
+      workflow.markStep(order.order_id, "report_pending", { previous_version: mold.parent });
+      try {
+        const result = await factory.call<WorldChangeLiveResult>("report_change_live", {
+          order_id: order.order_id,
+          version: mold.version,
+        });
+        assertChangeLive(result, order.order_id, mold.version);
+      } catch (error) {
+        if (error instanceof TemporaryFailure || !(error instanceof WorldToolError) ||
+          !["forbidden", "invalid_input", "build_not_complete", "http_403", "http_401"].includes(error.code))
+          throw Error("Change release outcome uncertain. Reconcile before retrying.");
+        workflow.markStep(order.order_id, "release_rejected");
+        throw Error(`report_change_live failed: ${error.message}`);
+      }
+      workflow.markStep(order.order_id, "change_live_reported", {
+        product_id: mold.productId,
+        version: mold.version,
+        release: genericReleaseRecord(mold.productId, mold.version),
+      });
+    }
+    if (artifacts.active() !== mold.version)
+      artifacts.activate(mold.version, expected, gate.readEligible(mold.version).fingerprint);
+  } else {
+    updateStatus({ state: "deploying", stage: "deploy", note: `Releasing examined version ${mold.version}.` });
+    // Activate before the Factory transition so deliveries arriving as the
+    // release acknowledgement is returned can resolve the exact candidate.
+    if (artifacts.active() !== mold.version)
+      artifacts.activate(mold.version, expected, gate.readEligible(mold.version).fingerprint);
+    if (!workflow.hasStep(order.order_id, "build_complete")) {
+      if (workflow.hasStep(order.order_id, "build_complete_pending"))
+        throw Error("Build release outcome uncertain; reconcile before retrying.");
+      workflow.markStep(order.order_id, "build_complete_pending");
+      if (!valid()) throw Error("Run expired before Factory build completion.");
+      const result = await factory.call<WorldBuildCompleteResult>("mark_build_complete", {
+        order_id: order.order_id,
+        release: genericReleaseRecord(mold.productId, mold.version),
+      });
+      assertBuildComplete(result, order.order_id, mold.productId, mold.version);
+      workflow.markStep(order.order_id, "build_complete", {
+        product_id: mold.productId,
+        version: mold.version,
+        release: genericReleaseRecord(mold.productId, mold.version),
+      });
+    }
+  }
+  workflow.markStep(order.order_id, "live_activated", { product_id: mold.productId, version: mold.version });
+  updateStatus({
+    state: "live",
+    stage: "deploy",
+    release: mold.version,
+    note: `Factory accepted executable version ${mold.version}; local examination passed. No external certification or hosting is claimed.`,
+  });
 }
 
 async function legacyHaldenInterview(

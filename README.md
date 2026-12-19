@@ -345,15 +345,33 @@ The last command starts an interactive local simulator. The preceding tests use 
 
 ## State and recovery
 
-`runtime-v1/runs.json` binds one active run to one product until `world.expires_at` or an explicit in-process `closeRun(runId)`. There is no new public close tool. Conflicting submissions fail. Status and delivery use the active binding. Each run has a SHA-256 directory containing its own orders, progress, versions, delivery responses, ticket outcomes, approvals and financial plans. HTTP replay keys include the run and webhook ID. Relay claims include the run and message ID. A duplicate order within one manager replays its first acknowledgement. A subsequent run gets a new manager even if the order ID repeats.
+`runtime-v1/runs.json` retains a primary run plus up to three additional, run-isolated contexts (four open contexts maximum). This lets Factory contract checks run without replacing an existing assignment. Every context is bound to one run and one product, with a SHA-256 directory containing its own orders, progress, versions, delivery responses, ticket outcomes, approvals and financial plans. A still-valid primary is preferred by local lifecycle operations; after it expires, a sole unambiguous live context can be selected. Order status searches isolated contexts and reports ambiguity if an order ID is reused across them. Delivery routes by product only when that product identifies exactly one open context; duplicate product bindings fail closed. Relay requests carrying a run ID are checked against the matching context. Unscoped callbacks are rejected when multiple contexts or prior closed runs make the binding ambiguous. Contexts expire with their Factory world binding; `closeRun(runId)` remains an in-process trusted operation, with no public close tool. HTTP replay keys include run and webhook ID; relay claims include run and message ID. Duplicate orders replay the first acknowledgement within their run, while a different run gets a separate manager and store even if an order ID repeats.
+
+Accepted orders are persisted in receipt order. Pending work is reconstructed from that durable order list after restart and processed FIFO per product; unrelated products may progress independently. A later change cannot block an earlier change in the same queue. A change still waits for the prior order to become live, and an unresolved release report blocks further changes.
 
 Keep the entire directory private. Orders contain credentials. New runtime directories use mode 0700 and files use 0600 with temporary-file rename. This is single-writer local storage without distributed locks or cross-file transactions. Leave legacy stores in place as historical evidence. They are outside the new namespace. Never copy old pending approvals into an active run. On incompatible state, stop, preserve the directory and reconcile against trusted records before recovery. Do not delete records to force a retry.
 
-Approval decisions require a known ID, matching ticket subject and wire amount, reviewer and valid decision. An action, when supplied, must match. Unknown decisions fail for redelivery. After a run transition, unscoped relay callbacks are rejected. HTTP callbacks require a distinct active signing secret. Factory calls lacking a run ID depend on the one-open-run guarantee.
+Approval decisions require a known ID, matching ticket subject and wire amount, reviewer and valid decision. An action, when supplied, must match. Unknown decisions fail for redelivery. Unscoped relay callbacks are rejected when run binding is ambiguous. HTTP callbacks require a distinct active signing secret.
 
 Money plans record the version, units, exact lines and stable keys before execution. A restart attempts unfinished eligible plans with the same keys. If confirmation is missing, compare service records with the persisted plan before intervening. Never switch payment tool or key to resolve a timeout. Replacement intents resume on ticket retry. Multiple replacements go to a person. There is no autonomous background retry queue.
 
 The initial version is available before `mark_build_complete`. During changes, existing deliveries retain their configuration. A definite rejection rolls back the pointer. A pending or uncertain `report_change_live` blocks further changes. Preserve workflow progress and compare the remote version with both recorded versions before manual reconciliation. This is configuration switching within one process.
+
+## Generic Factory release profile
+
+The HTTP and relay entry points can build and release generic declarative applications only when started with an operator-authored trusted profile module:
+
+```sh
+SIMHOURS_TRUSTED_PROFILE=/absolute/path/to/trusted-profile.mjs npm run relay:start
+# or, for the signed HTTP front door:
+SIMHOURS_TRUSTED_PROFILE=/absolute/path/to/trusted-profile.mjs npm start
+```
+
+The module must export a default object `{ local, examination }`. `local` supplies trusted capability schemas, authorization guard, local fake service and development cases; `local.trustedWorldOrigins` lists exact HTTPS origins that may be used by Factory-issued worlds. `examination` supplies the separately authored holdout suite and fictional oracle services. This is host configuration executed by the relay process. Never generate or load it from a model proposal, mold, or product package. If it is absent or invalid, Halden compatibility remains available and generic Factory release fails closed.
+
+With this profile, unfamiliar orders use the existing evidence-backed discovery and planner, deterministic builder, local development verifier, and M4 holdout gate. The processor then resets Factory practice state and calls the contract-v1 release operation: `mark_build_complete` for a new product or `report_change_live` for a change. The candidate is activated only after its holdout is release eligible; an existing version remains active while a change is reported, and an uncertain report blocks later changes for reconciliation. Delivered generic products use the activated executable interpreter and trusted capability policy. These Factory operations make a version available within the Factory run; they do not claim external hosting, external independent examination, or production certification. No live contract check is run by the test suite.
+
+The policy must be independently supplied by the host and match the actual service schemas returned by the world. Model-proposed scopes, modes or guard decisions are never trusted. A single configured profile can support only the capability catalog it defines; new service capabilities need trusted profile work before their applications can be released. The holdout gate is local synthetic examination, not an external examiner.
 
 ## Contract evidence and limits
 

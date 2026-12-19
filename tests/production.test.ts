@@ -577,14 +577,24 @@ test("active run isolation, replay, expiry, old approvals and fresh world after 
   const start = () => createProductionRuntime({ storageDir: dir, now: () => now });
   let runtime = start();
   const first = newProductOrder(a);
-  const second = { ...newProductOrder(b), run_id: "next" };
+  const second = {
+    ...newProductOrder(b),
+    run_id: "next",
+    order_id: "order-2",
+    product_id: "order-2",
+  };
   second.world.expires_at = "2028-01-01";
   const ack = runtime.orderManager.submitOrder(first);
   assert.equal(ack.accepted, true);
   assert.deepEqual(runtime.orderManager.submitOrder(first), ack);
-  assert.equal(runtime.orderManager.submitOrder(second).accepted, false);
+  assert.equal(runtime.orderManager.submitOrder(second).accepted, true);
+  assert.equal(runtime.active()?.b.run, first.run_id);
+  assert.equal(runtime.active()?.orders.getOrder(second.order_id), undefined);
   const old = runtime.active()!;
   await old.orders.waitForIdle();
+  for (let i = 0; i < 100 && runtime.orderManager.getOrderStatus(second.order_id)?.state !== "live"; i++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(runtime.orderManager.getOrderStatus(second.order_id)?.state, "live");
   const delivery = ticketDelivery("shared", "T-1");
   await Promise.all([
     runtime.deliveryManager.deliver(delivery),
@@ -600,8 +610,12 @@ test("active run isolation, replay, expiry, old approvals and fresh world after 
   assert.equal(runtime.orderManager.submitOrder(second).accepted, true);
   await runtime.active()!.orders.waitForIdle();
   assert.equal(b.calls.filter((c) => c.tool === "view").length, 1);
-  await runtime.deliveryManager.deliver(delivery);
-  await runtime.deliveryManager.deliver(ticketDelivery("expensive", "T-2"));
+  const secondDelivery = { ...delivery, product_id: "order-2", request_id: "shared-second" };
+  await runtime.deliveryManager.deliver(secondDelivery);
+  await runtime.deliveryManager.deliver({
+    ...ticketDelivery("expensive-second", "T-2"),
+    product_id: "order-2",
+  });
   const data = {
     approval_id: "A-1",
     subject: "T-2",

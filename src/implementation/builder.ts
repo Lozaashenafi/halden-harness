@@ -81,6 +81,11 @@ function unsupportedDiagnostic(rows: Array<{ rule: string; reason: string }>) {
 }
 function localOnly(order: OrderInput, profile: LocalProfile) {
   const url = new URL(order.world.mcp_url);
+  if (profile.trustedWorldOrigins?.includes(url.origin)) {
+    if (url.protocol !== "https:" || url.username || url.password || url.hash)
+      throw Error("Trusted production world must be an HTTPS origin without embedded credentials");
+    return;
+  }
   if (
     url.href !== profile.endpoint ||
     !["127.0.0.1", "[::1]"].includes(url.hostname) ||

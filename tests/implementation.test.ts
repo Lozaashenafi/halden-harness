@@ -266,11 +266,11 @@ test("M07 lockout survives restart and promotion, bound callbacks only", async (
   assert.throws(() => p.runtime.activateLocal(revision, null));
   p.runtime.activateLocal(revision, root);
   assert.equal(p.artifacts.load(root).fingerprint, original);
-  assert.equal(
-    p.runtime.orderManager.submitOrder({ ...p.change, order_id: "third" }).accepted,
-    false,
-  );
+  const thirdChange = p.runtime.orderManager.submitOrder({ ...p.change, order_id: "third" });
+  assert.equal(thirdChange.accepted, true);
   await p.runtime.shutdown();
+  assert.equal(p.runtime.orderManager.getOrderStatus("third")?.state, "failed");
+  assert.match(p.runtime.orderManager.getOrderStatus("third")?.note ?? "", /active root specification/i);
   const next = p.open();
   const decide = (patch = {}) =>
     next.handleWebhook({ type: "approval.decided", data: { ...data, ...patch } });
@@ -588,10 +588,10 @@ test("M20 mold shorthand payloads normalize exactly to trusted schemas and host 
 
   const uncertain = structuredClone(p.code);
   uncertain.m.rules[0]!.escalation.push("Uncertain mutation remains pending until reconciliation");
-  const trusted = {
-    ...p.local.policy,
-    hostEscalations: { "Uncertain mutation remains pending until reconciliation": "pending_uncertain" as const },
+  const hostEscalations: Record<string, "pending_uncertain"> = {
+    "Uncertain mutation remains pending until reconciliation": "pending_uncertain",
   };
+  const trusted = { ...p.local.policy, hostEscalations };
   validatePlan(uncertain.m, uncertain.plan, trusted);
   delete trusted.hostEscalations["Uncertain mutation remains pending until reconciliation"];
   assert.throws(() => validatePlan(uncertain.m, uncertain.plan, trusted), /Unsupported delivery or rule contract/);

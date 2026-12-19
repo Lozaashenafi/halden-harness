@@ -48,6 +48,7 @@ export type RelayHandlerContext = {
   deliveryManager: any;
   describe?: () => unknown;
   active?: () => { b: { run: string } } | undefined;
+  hasRun?: (run: string) => boolean;
   handleWebhook?: (event: {
     runId?: string;
     webhookId?: string;

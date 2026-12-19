@@ -3,18 +3,24 @@ import { createProductionRuntime } from "../core/production-runtime.js";
 import { readRelayConfig } from "./config.js";
 import { RelayWorker } from "./worker.js";
 import { HARNESS_NAME, HARNESS_VERSION, describeHarness } from "../contract/tools.js";
+import { loadTrustedProductionProfile } from "../core/trusted-profile.js";
 
 async function main(): Promise<void> {
   const config = readRelayConfig();
+  const trusted = await loadTrustedProductionProfile();
 
   console.log(`${HARNESS_NAME} ${HARNESS_VERSION} relay worker starting.`);
   console.log(`Relay URL: ${config.relayUrl}`);
   console.log(`Wait seconds: ${config.waitSeconds}`);
 
-  const runtime = createProductionRuntime();
-  console.log(
-    "Prebuilt Halden workflow enabled with policy configuration, version routing and app webhooks.",
-  );
+  const runtime = createProductionRuntime({
+    local: trusted?.local,
+    examination: trusted?.examination,
+    factoryRelease: !!trusted,
+  });
+  console.log(trusted
+    ? "Trusted executable profile and local holdout gate loaded; generic Factory releases are enabled for its trusted contracts."
+    : "No trusted executable profile configured; generic builds/releases are blocked. Halden compatibility remains available.");
   console.log(
     "Keep this process running and polling while you click Check health / Check contract in Sim Hours.",
   );

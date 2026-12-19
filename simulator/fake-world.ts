@@ -931,7 +931,7 @@ export class FakeWorld {
       const matches = Object.values(state.orders).filter((item) => {
         if (
           args.query &&
-          ![item.order_number, item.customer_email, item.customer_id].includes(args.query)
+          ![item.order_number, item.customer_email, item.customer_id].includes(args.query as string)
         )
           return false;
         if (email && item.customer_email !== email) return false;

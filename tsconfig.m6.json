@@ -10,6 +10,9 @@
     "tests/m6-e2e.test.ts",
     "tests/integration-budget.test.ts",
     "tests/integration-resume.test.ts",
+    "tests/change-order-contract.test.ts",
+    "tests/generic-production-release.test.ts",
+    "tests/relay-trusted-profile.test.ts",
     "simulator/products.ts",
     "simulator/holdouts.ts",
     "simulator/examine-products.ts"

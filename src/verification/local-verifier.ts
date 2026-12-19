@@ -20,6 +20,8 @@ export type Case = {
 };
 export type LocalProfile = {
   endpoint: string;
+  /** Exact HTTPS origins trusted for Factory-issued production worlds. */
+  trustedWorldOrigins?: string[];
   policy: Policy;
   cases: (m: Mold) => Case[];
   fake: () => Call;

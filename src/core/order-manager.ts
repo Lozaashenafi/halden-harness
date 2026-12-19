@@ -114,6 +114,8 @@ export class OrderManager {
   private readonly processor: OrderProcessor;
   private readonly ordersByOrderId = new Map<string, OrderRecord>();
   private readonly processingIds = new Set<string>();
+  private readonly scheduledIds = new Set<string>();
+  private readonly productTails = new Map<string, Promise<void>>();
   private pendingTasks = 0;
   private idleResolvers: Array<() => void> = [];
 
@@ -187,9 +189,14 @@ export class OrderManager {
   }
 
   canChange(product: string, acceptedMold = false, client?: string, excludingOrderId?: string) {
-    const records = [...this.ordersByOrderId.values()].filter(
-      (r) => r.product_id === product && r.order.order_id !== excludingOrderId,
-    );
+    const ordered = [...this.ordersByOrderId.values()];
+    const currentIndex = excludingOrderId === undefined
+      ? ordered.length
+      : ordered.findIndex((r) => r.order.order_id === excludingOrderId);
+    if (currentIndex < 0) return false;
+    // Only earlier orders gate this change. Later queued changes are serialized
+    // behind it and must not make both jobs wait for each other.
+    const records = ordered.slice(0, currentIndex).filter((r) => r.product_id === product);
     return (
       (!client || records.every((r) => r.order.client_name === client)) &&
       (acceptedMold || records.some((r) => r.state === "live")) &&
@@ -265,24 +272,29 @@ export class OrderManager {
   }
 
   private schedule(orderId: string): void {
-    if (this.processingIds.has(orderId)) {
-      return;
-    }
+    if (this.processingIds.has(orderId) || this.scheduledIds.has(orderId)) return;
+    const record = this.ordersByOrderId.get(orderId);
+    if (!record) return;
+    this.scheduledIds.add(orderId);
 
     this.pendingTasks += 1;
-
-    setImmediate(() => {
-      void this.processOrder(orderId).finally(() => {
-        this.pendingTasks -= 1;
-
-        if (this.pendingTasks === 0) {
-          const resolvers = this.idleResolvers;
-          this.idleResolvers = [];
-          for (const resolve of resolvers) {
-            resolve();
-          }
-        }
-      });
+    const productId = record.product_id;
+    const prior = this.productTails.get(productId) ?? Promise.resolve();
+    const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const task = (this.productTails.has(productId)
+      ? prior.catch(() => {}).then(nextTurn)
+      : nextTurn())
+      .then(() => this.processOrder(orderId));
+    this.productTails.set(productId, task);
+    void task.finally(() => {
+      this.scheduledIds.delete(orderId);
+      if (this.productTails.get(productId) === task) this.productTails.delete(productId);
+      this.pendingTasks -= 1;
+      if (this.pendingTasks === 0) {
+        const resolvers = this.idleResolvers;
+        this.idleResolvers = [];
+        for (const resolve of resolvers) resolve();
+      }
     });
   }
 

@@ -34,6 +34,29 @@ type WorkerOptions = {
   onError?: (error: unknown) => void;
 };
 
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().filter((key) => record[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function relayRequestFingerprint(item: RelayItem): string {
+  return stableJson({
+    kind: item.kind,
+    run_id: item.run_id,
+    tool: item.tool,
+    args: item.args,
+    request: item.request,
+    webhook_id: item.webhook_id,
+    type: item.type,
+    data: item.data,
+  });
+}
+
 function normalizeConfig(options: WorkerOptions): RelayConfig {
   if (options.config || options.relayConfig) {
     return (options.config ?? options.relayConfig) as RelayConfig;
@@ -76,9 +99,9 @@ export class RelayWorker {
   private running = false;
   private abortController: AbortController | null = null;
   private currentPoll: Promise<RelayItem | null> | null = null;
-  private readonly claims = new Map<string, Promise<RelayItem>>();
+  private readonly claims = new Map<string, { fingerprint: string; promise: Promise<RelayItem> }>();
   private readonly tasks = new Set<Promise<void>>();
-  private readonly replies = new Map<string, { output?: unknown; error?: unknown }>();
+  private readonly replies = new Map<string, { fingerprint: string; output?: unknown; error?: unknown }>();
   private retryCount = 0;
 
   constructor(options: WorkerOptions = {}) {
@@ -123,7 +146,7 @@ export class RelayWorker {
       }
       this.currentPoll = null;
     }
-    await Promise.allSettled([...this.tasks, ...this.claims.values()]);
+    await Promise.allSettled([...this.tasks, ...[...this.claims.values()].map((claim) => claim.promise)]);
     await this.client.close();
   }
 
@@ -215,27 +238,41 @@ export class RelayWorker {
         ? ((item.args ?? item.request) as { run_id?: string })?.run_id
         : this.context.active?.()?.b.run);
     const key = JSON.stringify([run, item.message_id]);
+    const fingerprint = relayRequestFingerprint(item);
+    const cached = this.replies.get(key);
+    if (cached && cached.fingerprint !== fingerprint)
+      throw new Error("Conflicting relay message_id reuse.");
     const existing = this.claims.get(key);
-    if (existing) return existing;
-    const task = this.claim(item, key, deadline, run).finally(() => this.claims.delete(key));
-    this.claims.set(key, task);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint)
+        throw new Error("Conflicting in-flight relay message_id reuse.");
+      return existing.promise;
+    }
+    const promise = this.claim(item, key, deadline, run, fingerprint).finally(() => this.claims.delete(key));
+    this.claims.set(key, { fingerprint, promise });
+    const task = promise;
     return task;
   }
 
-  private async claim(item: RelayItem, key: string, deadline: number, receivedRun?: string) {
+  private async claim(item: RelayItem, key: string, deadline: number, receivedRun: string | undefined, fingerprint: string) {
     // Unknown ack outcome: leave execution to redelivery.
     await this.client.ack(item.message_id);
-    let answer = this.replies.get(key);
+    const cached = this.replies.get(key);
+    if (cached && cached.fingerprint !== fingerprint)
+      throw new Error("Conflicting relay message_id reuse.");
+    let answer: { output?: unknown; error?: unknown } | undefined =
+      cached ? { output: cached.output, error: cached.error } : undefined;
     if (!answer) {
       const active = this.context.active?.()?.b.run;
+      const receivedRunIsKnown = receivedRun ? this.context.hasRun?.(receivedRun) === true : false;
       const submitted = ((item.args ?? item.request) as { run_id?: string } | undefined)?.run_id;
       if (Date.now() >= deadline) {
         answer = { error: { code: "deadline_exceeded", message: "Relay item deadline exceeded." } };
       } else if (
-        (item.tool !== "submit_order" && this.context.active && receivedRun !== active) ||
+        (item.tool !== "submit_order" && this.context.active && receivedRun !== active && !receivedRunIsKnown) ||
         (item.run_id &&
           ((item.tool === "submit_order" && submitted !== item.run_id) ||
-            (item.tool !== "submit_order" && active && active !== item.run_id)))
+            (item.tool !== "submit_order" && active && active !== item.run_id && !receivedRunIsKnown)))
       ) {
         answer = { error: { code: "run_mismatch", message: "Inactive run" } };
       } else {
@@ -246,8 +283,9 @@ export class RelayWorker {
           answer = { error: { code: "internal_error", message: "Unable to process relay item" } };
         }
       }
-      this.replies.set(key, answer);
+      this.replies.set(key, { fingerprint, ...answer });
     }
+    if (!answer) throw new Error("Relay response was not produced.");
     for (let i = 0; ; i++) {
       try {
         await this.client.reply(item.message_id, answer.output, answer.error);

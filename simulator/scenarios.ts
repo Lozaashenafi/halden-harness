@@ -347,7 +347,7 @@ function missingFeatures(): string[] {
     "The production workflow builds the Halden Trail returns policy from discovery and change text; it does not generate arbitrary code for Friday's unknown client.",
     "The production front door is not deployed on public HTTPS. The relay transport is implemented and tested with a local fake relay only.",
     "The production app handles approval.decided and refund.settled over relay items only. No public HTTPS /webhooks route is configured.",
-    "The production code does not enforce one open run per endpoint or a persistent deferred-delivery completion scheduler. Relay deadline checks and request_id/webhook deduplication remain in place.",
+    "Run and product managers isolate concurrent runs; orders are resumed in persisted per-product FIFO order. Relay deadline checks and request_id/webhook deduplication remain in place.",
     "The local world uses scripted people replies and local scenario services. It does not model the full 40-ticket Halden Trail shift, a model gateway, or Friday's unknown client.",
     "Official Sim Hours compliance, public network timing, and the real grading environment were not tested.",
   ];
