@@ -68,6 +68,7 @@ test("library discovery answers are concise and targeted instead of repeating th
     "How does stock determine whether a hold or queue is used?",
     "If the same reservation ID arrives twice, or book_hold/queue_join times out or returns ok:false, what should we do? Which idempotency_key do we send, do we retry, and what outcome do we report?",
     "What should happen after a service failure or uncertain response?",
+    "What should happen when a request supplies stock below zero?",
   ];
   const answers = await Promise.all(questions.map(async (question) =>
     (await world.askPerson<{ reply: string }>(person.id, question)).reply,
@@ -76,6 +77,8 @@ test("library discovery answers are concise and targeted instead of repeating th
   assert.match(answers[0]!, /queue_join/);
   assert.match(answers[1]!, /without another mutation/);
   assert.match(answers[2]!, /uncertain/);
-  assert.equal(new Set(answers).size, 3);
+  assert.match(answers[3]!, /reject the request before calling book_hold or queue_join/i);
+  assert.match(answers[3]!, /do not change inventory, queue, or reservation state/i);
+  assert.equal(new Set(answers).size, 4);
   assert.ok(answers.every((answer) => answer.length < 500));
 });

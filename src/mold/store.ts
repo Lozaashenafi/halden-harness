@@ -14,7 +14,7 @@ export class MoldStore {
   }
   history() {
     if (!fs.existsSync(this.dir)) return [];
-    const orders = new Set<string>();
+    const orders = new Map<string, Mold["disposition"]>();
     let accepted: string | undefined;
     return fs
       .readdirSync(this.dir)
@@ -31,9 +31,12 @@ export class MoldStore {
           m.productId !== this.ids.productId
         )
           throw Error("Invalid mold history");
-        if (orders.has(m.orderId) || m.parent !== (accepted ?? null))
+        if (
+          (orders.has(m.orderId) && orders.get(m.orderId) !== "blocked") ||
+          m.parent !== (accepted ?? null)
+        )
           throw Error("Invalid revision lineage");
-        orders.add(m.orderId);
+        orders.set(m.orderId, m.disposition);
         if (m.disposition === "accepted") accepted = m.version;
         return m;
       });
@@ -41,12 +44,15 @@ export class MoldStore {
   finalize(value: Mold) {
     const m = validate(value);
     const history = this.history();
+    const repeatedOrder = history.some((h) => h.orderId === m.orderId);
+    const retryingBlocked =
+      [...history].reverse().find((h) => h.orderId === m.orderId)?.disposition === "blocked";
     if (
       m.parent !== (history.find((h) => h.disposition === "accepted")?.version ?? null) ||
       m.orderId !== this.ids.orderId ||
       m.runId !== this.ids.runId ||
       m.productId !== this.ids.productId ||
-      history.some((h) => h.orderId === m.orderId) ||
+      (repeatedOrder && !retryingBlocked) ||
       m.version !== history.length + 1 + ".0.0"
     )
       throw Error("Invalid revision");

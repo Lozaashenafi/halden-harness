@@ -20,6 +20,7 @@ import { MoldStore } from "../src/mold/store.js";
 import { validate } from "../src/mold/compiler.js";
 import { ScriptedProvider, invoke } from "../src/models/provider.js";
 import { OpenAICompatible } from "../src/models/openai-compatible.js";
+import { fixture as productFixture } from "../simulator/products.js";
 
 async function setup(t: test.TestContext, days = 14) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mold-test-"));
@@ -59,6 +60,125 @@ test("real tools/list, dynamic people and adaptive evidence determine rules", as
     if (bad === "invented") m.rules[0].action = "Do anything";
     assert.throws(() => validate(m));
   }
+});
+
+test("generic discovery follows up on a model-identified high-risk omission before compiling", async (t) => {
+  const p = await productFixture("library");
+  t.after(() => p.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "library-discovery-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const world = new WorldClient(p.order.world.mcp_url, p.order.world.factory_token);
+  const person = p.people.find((entry) => entry.role === "Librarian")!;
+  const prompts: any[] = [];
+  const provider = new ScriptedProvider(async (input: any) => {
+    prompts.push(structuredClone(input));
+    const focus = input.requiredClarifications?.[0];
+    if (focus && input.records.length === 1)
+      return ask(person.id, focus.requirement, "What should happen when the catalog reports stock below zero?");
+    if (!input.records.length)
+      return ask(person.id, "Reserve or enqueue", "How does stock determine reservation fulfilment?");
+    const generated = await p.provider.generate({
+      system: "fixture",
+      input,
+      signal: new AbortController().signal,
+      timeoutMs: 1000,
+    });
+    const output: any = structuredClone(generated.output);
+    if (input.records.length === 1) {
+      output.gaps.push({
+        requirement: "Reserve or enqueue",
+        selectedDefault: "Reject without mutation",
+        reason: "Negative stock handling is not confirmed by the initial answer.",
+        risk: "high",
+        confirmationRequired: true,
+      });
+    }
+    if (input.records.length === 2 && output.kind === "finish") {
+      output.gaps = [];
+      output.rules[0].evidence.push(input.records[1].id);
+      output.spec.evidence.push(input.records[1].id);
+    }
+    return output;
+  });
+  const mold = await discoverAndCompile(p.order, dir, world, { provider });
+  assert.equal(mold.completeness.ready, true);
+  assert.equal(mold.disposition, "accepted");
+  assert.match(mold.evidence[1]!.question, /stock below zero/i);
+  assert.match(mold.evidence[1]!.answer!, /reject the request before calling/i);
+  assert.ok(prompts.some((input) => input.requiredClarifications?.some((g: any) => g.requirement === "Reserve or enqueue")));
+  assert.ok(mold.rules[0]!.evidence.includes(mold.evidence[1]!.id));
+});
+
+test("compiler-discovered omitted evidence triggers generic clarification and is persisted", async (t) => {
+  const p = await setup(t);
+  const original = p.world.askPerson.bind(p.world);
+  p.world.askPerson = async (id, q) => {
+    if (/exception owner/.test(q)) return { reply: "The operations lead confirms no exceptions to the routine inspection interval." };
+    return original(id, q);
+  };
+  const prompts: any[] = [];
+  const provider = new ScriptedProvider((input: any) => {
+    prompts.push(structuredClone(input));
+    if (input.requiredClarifications?.length && input.records.length === 3) {
+      const gap = input.requiredClarifications[0];
+      return ask("planner-41", gap.requirement, "Please clarify the exception owner and whether any exceptions apply.");
+    }
+    if (input.records.length < 2) return script(input);
+    if (input.records.length === 2)
+      return ask("planner-41", "exception owner", "Who owns exceptions to the inspection interval?");
+    const output: any = analysis(input);
+    if (input.records.length >= 4) {
+      output.spec.evidence.push(input.records[2].id, input.records[3].id);
+      output.rules[1].evidence.push(input.records[2].id, input.records[3].id);
+    }
+    return output;
+  });
+  const mold = await discoverAndCompile(p.order, p.dir, p.world, { provider });
+  assert.equal(mold.completeness.ready, true);
+  assert.equal(mold.evidence.length, 4);
+  assert.match(mold.evidence[3]!.question, /exception owner/i);
+  assert.match(mold.evidence[3]!.answer!, /no exceptions/i);
+  assert.ok(prompts.some((input) => input.requiredClarifications?.some((g: any) => /exception owner/.test(g.requirement))));
+});
+
+test("a blocked mold can be retried under the same order without repeating completed persona interviews", async (t) => {
+  const p = await setup(t);
+  const output = p.tools[0]!.outputSchema;
+  delete p.tools[0]!.outputSchema;
+  const blocked = await p.run();
+  assert.equal(blocked.disposition, "blocked");
+  assert.equal(blocked.version, "1.0.0");
+  const interviews = p.calls.filter((name) => name === "ask_person").length;
+  p.tools[0]!.outputSchema = output;
+  const recovered = await p.run();
+  assert.equal(recovered.disposition, "accepted");
+  assert.equal(recovered.version, "2.0.0");
+  assert.equal(p.calls.filter((name) => name === "ask_person").length, interviews);
+  const history = new MoldStore(p.dir, p.order).history();
+  assert.deepEqual(history.map((m) => m.disposition), ["blocked", "accepted"]);
+});
+
+test("a compiler evidence mismatch recovers through a persona answer instead of substituting a rule", async (t) => {
+  const p = await setup(t);
+  const prompts: any[] = [];
+  const provider = new ScriptedProvider((input: any) => {
+    prompts.push(structuredClone(input));
+    if (input.records.length < 2) return script(input);
+    if (input.requiredClarifications?.length && input.records.length === 2)
+      return ask("planner-41", input.requiredClarifications[0].requirement, "What confirmed inspection interval should the application use?");
+    const output: any = analysis(input);
+    if (input.records.length === 2) output.rules[1].action = "The planner handles exceptions.";
+    if (input.records.length >= 3) {
+      output.spec.evidence.push(input.records[2].id);
+      output.rules[1].evidence.push(input.records[2].id);
+    }
+    return output;
+  });
+  const mold = await discoverAndCompile(p.order, p.dir, p.world, { provider });
+  assert.equal(mold.completeness.ready, true);
+  assert.ok(mold.evidence[2]!.answer?.includes("Inspect every 14 days"));
+  assert.ok(prompts.some((input) => input.requiredClarifications?.some((g: any) => g.ruleId === "I1")));
+  assert.equal(mold.rules[1]!.action, "Inspect every 14 days.");
 });
 
 test("offline ScriptedProvider replay reports exact rule and evidence validation failures", async (t) => {
@@ -487,7 +607,7 @@ test("Halden model adapter applies a confirmed lower approval threshold and reje
       kind: "finish",
       spec: {
         objective: "Apply the returns approval limit",
-        functional: ["Check amount"],
+        functional: ["approval limit"],
         constraints: [],
         services: [],
         application: {

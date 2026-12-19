@@ -153,6 +153,18 @@ export function compile(
     });
   }
   const gaps = structuredClone([...(parent?.completeness.defaults ?? []), ...a.gaps]);
+  for (const requirement of specification.functional) {
+    if (![...rules.values()].some((rule) => rule.requirement === requirement) &&
+      !gaps.some((gap) => gap.requirement === requirement)) {
+      gaps.push({
+        requirement,
+        selectedDefault: null,
+        reason: "Functional requirement has no rule with the same stable identity.",
+        risk: high(requirement) ? "high" : "low",
+        confirmationRequired: true,
+      });
+    }
+  }
   if (parent && !changes.length)
     gaps.push({
       requirement: "Change scope",

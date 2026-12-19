@@ -429,6 +429,8 @@ export async function fixture(
             brief: "Cedar Library handles fictional copy reservations through its verified catalog service.",
             reply: (_persona: string, question: string) => {
               const q = question.toLowerCase();
+              if (/negative|below zero|less than zero|stock\s*<\s*0/.test(q))
+                return "A negative stock value is invalid. Reject the request before calling book_hold or queue_join and do not change inventory, queue, or reservation state. The catalog value must be nonnegative; ask the librarian to correct it.";
               if (/duplicate|repeat|idempot|twice|same reservation id|reservation id arrives/.test(q) && /fail|uncertain|response|outcome|recover|timeout|times out|ok:false|ok false/.test(q))
                 return "A repeated reservation ID replays its stored outcome without another mutation; idempotency_key equals that ID. Definite failures are rejected, uncertain outcomes remain pending for librarian reconciliation, and neither permits a success claim or alternate service call. A well-formed request is already authorized at ingress. book_hold is used once only for positive stock; queue_join is used for zero stock."
               if (/author|approv|permission|who may/.test(q))
@@ -463,10 +465,26 @@ export async function fixture(
   const provider = new ScriptedProvider((input) => {
     prompts.push(structuredClone(input));
     if (input.stage === "implement") return propose(input.mold);
+    const requiredLabels = Object.keys(input.implementationContract?.requirements ?? {});
+    if (requiredLabels.length && !input.parent) {
+      if (library && input.records.length === 0)
+        return ask(input.context.people[0].id, requiredLabels[0]!, "How does stock determine reservation fulfilment?");
+      if (!library && input.records.length < 3) {
+        const questionIndex = [0, 2, 1][input.records.length]!;
+        const questions = [
+          "What must happen if a technician finds exposed wiring?",
+          "After safety clearance, how often should the asset be inspected?",
+          "What is the routine dispatch policy?",
+        ];
+        const personaIndex = input.records.length === 0 ? 0 : 1;
+        return ask(input.context.people[personaIndex].id, requiredLabels[questionIndex]!, questions[input.records.length]!);
+      }
+      if (input.records.length === (library ? 1 : 3)) return finish(input, library, policy);
+    }
     if (library && !input.records.length)
       return ask(
         input.context.people[0].id,
-        "availability",
+        "Reserve or enqueue",
         "How does stock determine reservation fulfilment?",
       );
     if (!input.parent && !library && input.records.length === 2)

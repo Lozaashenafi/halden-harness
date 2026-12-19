@@ -184,12 +184,14 @@ export async function appointment() {
       return plan;
     }
     const rows = i.records;
-    if (rows.length < 2)
+    if (rows.length < 2) {
+      const labels = Object.keys(i.implementationContract?.requirements ?? {});
       return ask(
         people[rows.length]!.id,
-        ["Booking", "Cancellation"][rows.length]!,
+        labels[rows.length] ?? ["Booking", "Cancellation"][rows.length]!,
         ["When may reception book a slot?", "Who may cancel a booked session?"][rows.length]!,
       );
+    }
     return {
       kind: "finish",
       spec: { ...spec, evidence: rows.map((r: { id: string }) => r.id) },

@@ -33,7 +33,7 @@ export function analysis(input: any): Analysis {
   });
   const spec: Analysis["spec"] = {
     objective: "Route equipment faults and schedule inspections",
-    functional: ["Record hazards", "Plan inspections"],
+    functional: ["safety lockout", "inspection interval"],
     constraints: ["Use virtual time"],
     services: [
       {
@@ -85,7 +85,7 @@ export function script(input: any) {
   const { context, records, parent } = input;
   if (parent) {
     if (!records.length)
-      return ask(context.people[1].id, inspection, "What is the revised inspection interval?");
+      return ask(context.people[1].id, parent.rules.find((rule: any) => rule.id === "I1")?.requirement ?? inspection, "What is the revised inspection interval?");
     const row = records[0];
     return {
       kind: "finish",
@@ -227,7 +227,7 @@ export async function plant(
     order_id: "revise",
     product_id: "desk",
     kind: "change",
-    request_text: "Shorten the inspection interval. Ask the planner for the new cadence.",
+    request_text: "Shorten the inspection interval. Inspect on schedule. Ask the planner for the new cadence.",
   };
   return { order, change, calls, people, tools, close: () => server.close() };
 }
