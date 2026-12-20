@@ -98,6 +98,7 @@ test("trusted generic candidate is examined, released through Factory v1 and rou
     examination: holdouts("library"),
     factoryRelease: true,
     discovery: { provider: p.provider },
+    allowInsecureLocalWorld: true,
   });
   t.after(async () => {
     await runtime.shutdown();
@@ -203,6 +204,7 @@ test("generic change reports live before switching the executable version", asyn
     examination: holdouts("maintenance"),
     factoryRelease: true,
     discovery: { provider: p.provider },
+    allowInsecureLocalWorld: true,
   });
   t.after(async () => {
     await runtime.shutdown();
@@ -241,6 +243,7 @@ test("generic change reports live before switching the executable version", asyn
     examination: holdouts("maintenance"),
     factoryRelease: true,
     discovery: { provider: p.provider },
+    allowInsecureLocalWorld: true,
   });
   assert.deepEqual(runtime.orderManager.submitOrder(p.order), rootAck);
   assert.deepEqual(runtime.orderManager.submitOrder(p.change), changeAck);

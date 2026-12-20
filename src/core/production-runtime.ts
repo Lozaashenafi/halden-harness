@@ -284,14 +284,16 @@ export function createProductionRuntime({
     const product = o.product_id ?? o.order_id;
     if (["__proto__", "constructor", "prototype"].some((id) => id === o.order_id || id === product))
       return rejectOrder(o, "reserved_identifier", "Reserved identifier", product);
-    if (!Number.isFinite(expires) || expires <= now())
-      return rejectOrder(o, "expired_or_invalid_order_expiry", "Invalid or expired order", product);
     if (state.closed.includes(o.run_id))
       return rejectOrder(o, "run_closed", "Run is closed", product);
+    if (!Number.isFinite(expires))
+      return rejectOrder(o, "invalid_order_expiry", "Invalid order expiry", product);
     let ctx = contextForRun(o.run_id);
     if (!ctx) {
       if (o.kind !== "new_product")
-        return rejectOrder(o, "change_run_not_active", "Change requires an active run binding", product);
+        return rejectOrder(o, "change_run_not_active", "Change requires an active, unexpired run binding", product);
+      if (expires <= now())
+        return rejectOrder(o, "expired_root_order", "New product order has expired", product);
       if (fs.existsSync(path.join(root, hash(o.run_id))))
         return rejectOrder(o, "stale_run_binding", "Run binding cannot be reopened", product);
       if (contexts().length >= MAX_OPEN_RUNS)
@@ -312,6 +314,11 @@ export function createProductionRuntime({
         saveAdditional([...state.additional.filter((item) => item.run !== b.run), b]);
       }
     }
+    // The root order's persisted expiry is the authoritative run deadline.
+    // A change envelope may be delivered after its copied world expiry field
+    // has elapsed; reject only if the bound run itself has expired.
+    if (o.kind === "new_product" && expires <= now())
+      return rejectOrder(o, "expired_root_order", "New product order has expired", product);
     if (ctx.b.run !== o.run_id)
       return rejectOrder(o, "run_binding_mismatch", "Run binding mismatch", product);
     const prior = ctx.orders.getOrder(o.order_id);

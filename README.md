@@ -2,6 +2,14 @@
 
 M6 adds a real Anthropic Claude provider, a separate Gemini external MCP test client and an explicitly authorized real GitHub publication path behind the existing M5 publisher. All M1–M5 behavior remains in place. Automated tests use mocked model and GitHub responses and local loopback services. No paid model call and no real GitHub mutation occurs by default.
 
+## Assignment evidence and grading readiness
+
+The official code rubric calls for `DESIGN.md`, a ledger, `conversations/`, `deliveries/`, `RELEASES.md`, `RESULTS.md`, `CLAIMS.md`, product repositories, and traceable checks. This checkout now has those evidence entry points, but several explicitly record missing graded-run artifacts. Read [DESIGN.md](DESIGN.md), [RESULTS.md](RESULTS.md), [RELEASES.md](RELEASES.md), [the sanitized ledger](ledger/README.md), [conversation evidence](conversations/README.md), [mold index](molds/README.md), [delivery evidence](deliveries/README.md), and [interview preparation](INTERVIEW_QA.md).
+
+There is a real private Cedar Library product repository whose current remote commit matches its saved package fingerprint and signed destination authorization. The saved integration summary remains `candidate_packaged`, and its recorded storage directory has no retained publisher journal; GitHub denied issue listing (403), so a durable local publication receipt and issue creation are unverified rather than assumed. That repository is published software, not a deployed application. The Claude/OpenRouter integration attempts in the sanitized ledger all failed before an executable version; they are not successful real-model acceptance.
+
+The actual worktree and validation record are documented in [CLAIMS.md](CLAIMS.md). `data/` and `docs/` remain ignored; do not treat local runtime records there as grader-accessible evidence unless a sanitized, verified export is deliberately checked in.
+
 ## M6 setup and safe operations
 
 ### Claude API setup (internal model)
@@ -346,6 +354,8 @@ The last command starts an interactive local simulator. The preceding tests use 
 ## State and recovery
 
 `runtime-v1/runs.json` retains a primary run plus up to three additional, run-isolated contexts (four open contexts maximum). This lets Factory contract checks run without replacing an existing assignment. Every context is bound to one run and one product, with a SHA-256 directory containing its own orders, progress, versions, delivery responses, ticket outcomes, approvals and financial plans. A still-valid primary is preferred by local lifecycle operations; after it expires, a sole unambiguous live context can be selected. Order status searches isolated contexts and reports ambiguity if an order ID is reused across them. Delivery routes by product only when that product identifies exactly one open context; duplicate product bindings fail closed. Relay requests carrying a run ID are checked against the matching context. Unscoped callbacks are rejected when multiple contexts or prior closed runs make the binding ambiguous. Contexts expire with their Factory world binding; `closeRun(runId)` remains an in-process trusted operation, with no public close tool. HTTP replay keys include run and webhook ID; relay claims include run and message ID. Duplicate orders replay the first acknowledgement within their run, while a different run gets a separate manager and store even if an order ID repeats.
+
+Background Factory calls require an HTTPS `world.mcp_url`. Contract-check synthetic HTTP worlds may still submit valid orders and receive the normal immediate acknowledgment, but the background workflow stops before sending credentials or requests to that endpoint. Change-order validity is bound to the active root run's persisted expiration, not a copied expiry value on the change envelope; an expired root run still rejects changes. HTTP loopback fake worlds are enabled only by the explicit `allowInsecureLocalWorld` option used by local tests. Synchronous submit-order rejection logs contain a static reason code and short SHA-256 references for run/order/product; raw identifiers, URLs and credentials are not logged.
 
 Accepted orders are persisted in receipt order. Pending work is reconstructed from that durable order list after restart and processed FIFO per product; unrelated products may progress independently. A later change cannot block an earlier change in the same queue. A change still waits for the prior order to become live, and an unresolved release report blocks further changes.
 

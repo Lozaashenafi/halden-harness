@@ -7,6 +7,7 @@ import { createProductionRuntime } from "../src/core/production-runtime.js";
 import { executeRelayHarnessTool } from "../src/relay/handlers.js";
 import { RelayWorker } from "../src/relay/worker.js";
 import { FakeWorld } from "../simulator/fake-world.js";
+import { ScriptedProvider } from "../src/models/provider.js";
 import type { NewProductOrderInput } from "../src/types/order.js";
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), "halden-change-contract-"));
@@ -158,6 +159,87 @@ test("Factory contract-check IDs get immediate top-level acknowledgments without
   assert.equal(runtime.orderManager.getOrderStatus(root.order_id)?.state, "failed");
   assert.match(runtime.orderManager.getOrderStatus(root.order_id)?.note ?? "", /trusted implementation profile/i);
   assert.equal(world.calls.length, 0);
+});
+
+test("official synthetic-world sequence acknowledges a delayed change without contacting the synthetic endpoint", async (t) => {
+  const dir = temp();
+  const world = new FakeWorld();
+  await world.start();
+  let modelCalls = 0;
+  let runtime = createProductionRuntime({
+    storageDir: dir,
+    // A configured profile enables the generic production path; the fake
+    // provider confirms that HTTPS rejection happens before any model work.
+    local: {} as any,
+    discovery: { provider: new ScriptedProvider(() => { modelCalls++; return {}; }) },
+  });
+  t.after(async () => {
+    await runtime.shutdown();
+    await world.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const root = {
+    ...rootOrder(world),
+    order_id: "check-order_id",
+    run_id: "check-run_id",
+    client_name: "Contract check client",
+    world: { ...worldContext(world), mcp_url: "http://synthetic-world.invalid/mcp" },
+  };
+  const change = {
+    ...changeOrder(world),
+    order_id: "check-order_id-change",
+    run_id: "check-run_id",
+    product_id: "check-order_id",
+    client_name: "Contract check client",
+    // The active run is bound to the root order's future expiry. Some synthetic
+    // worlds carry an old copied expiry on the change envelope; it must not
+    // outvote the active persisted run binding.
+    world: {
+      ...worldContext(world),
+      mcp_url: "http://synthetic-world.invalid/mcp",
+      expires_at: "2026-01-05T08:00:00.000Z",
+    },
+  };
+  const first = runtime.orderManager.submitOrder(root);
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  const second = runtime.orderManager.submitOrder(change);
+  assert.deepEqual(first, { accepted: true, product_id: "check-order_id" });
+  assert.deepEqual(second, { accepted: true, product_id: "check-order_id" });
+  assert.equal(runtime.active()!.orders.getOrder(change.order_id)?.acknowledgment.accepted, true);
+  await runtime.active()!.orders.waitForIdle();
+  assert.equal(modelCalls, 0);
+  assert.equal(world.calls.length, 0);
+  assert.match(runtime.orderManager.getOrderStatus(root.order_id)?.note ?? "", /HTTPS/);
+  await runtime.shutdown();
+  runtime = createProductionRuntime({ storageDir: dir });
+  assert.deepEqual(runtime.orderManager.submitOrder(root), first);
+  assert.deepEqual(runtime.orderManager.submitOrder(change), second);
+  assert.equal(runtime.orderManager.getOrderStatus(change.order_id)?.state, "failed");
+});
+
+test("submit_order rejection diagnostics identify a reason without logging raw credentials or identifiers", async (t) => {
+  const dir = temp();
+  const world = new FakeWorld();
+  await world.start();
+  const runtime = createProductionRuntime({ storageDir: dir, allowInsecureLocalWorld: true });
+  const previousWarn = console.warn;
+  const lines: string[] = [];
+  console.warn = (line?: unknown) => { lines.push(String(line)); };
+  t.after(async () => {
+    console.warn = previousWarn;
+    await runtime.shutdown();
+    await world.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const root = rootOrder(world);
+  assert.equal(runtime.orderManager.submitOrder(root).accepted, true);
+  const wrongProduct = { ...changeOrder(world), product_id: "unbound-product" };
+  assert.equal(runtime.orderManager.submitOrder(wrongProduct).accepted, false);
+  const diagnostic = JSON.parse(lines.at(-1)!);
+  assert.equal(diagnostic.event, "factory_submit_order_rejected");
+  assert.equal(diagnostic.reason, "product_binding_mismatch");
+  assert.equal(diagnostic.kind, "change");
+  assert.doesNotMatch(lines.join("\n"), /contract-run|unbound-product|factory-token|app-token/);
 });
 
 test("concurrent changes for one product run in persisted FIFO order without deadlock", async (t) => {

@@ -1,0 +1,7 @@
+# Evidence ledger
+
+`integration-attempts.json` is a sanitized snapshot of the eight local real-model end-to-end reports found under ignored `data/integration/reports/` on 2026-12-20. It records report timestamps, bound run/product IDs, model identifiers, stage outcome and provider-call counters without copying prompts, answers, payloads, credentials or private runtime records. These attempts all stopped before an executable version was produced. The ignored `end-to-end-latest.json` still says `in_progress` although the newest report says `failed_closed`; the summary flags that stale pointer and does not treat it as a candidate.
+
+`github-publication-check.json` records a read-only GitHub API observation of the previously published private Cedar Library package. Its remote manifest package fingerprint matches the local signed authorization. GitHub returned HTTP 403 for listing issues, so this snapshot does not establish issue creation. The local publication status file still says `candidate_packaged`; it is retained as a discrepancy, while the remote branch and commit are independently visible now.
+
+The actual mutable ledgers remain in ignored `data/`. Do not copy those ledgers wholesale: they contain runtime identities and may include private payloads. The checked-in summary distinguishes reserved cost ceilings from provider-reported amounts. Claude cost was not supplied by the provider in the saved run summaries; it is not estimated here.

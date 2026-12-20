@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "checkedAtDate": "2026-12-20",
+  "operation": "read-only GitHub API verification",
+  "repository": {
+    "fullName": "Lozaashenafi/harness-library-publish-check-20261219",
+    "private": true,
+    "defaultBranch": "main",
+    "htmlUrl": "https://github.com/Lozaashenafi/harness-library-publish-check-20261219",
+    "createdAt": "2026-12-19T09:34:06Z"
+  },
+  "headCommit": {
+    "sha": "ce45a8dcfc0457e998779e4e10c1c5d3cbc94a09",
+    "authorTimestamp": "2026-12-19T09:34:04Z",
+    "message": "Publish verified product 1.0.0; Run library-run"
+  },
+  "identityBinding": {
+    "run": "library-run",
+    "product": "desk",
+    "version": "1.0.0",
+    "privateAuthorization": true,
+    "authorizationPackageFingerprint": "554be339175055a3e15ad0e6c88ab356d3fa8171207533f74de500d7ed9e9237",
+    "remoteManifestPackageFingerprint": "554be339175055a3e15ad0e6c88ab356d3fa8171207533f74de500d7ed9e9237",
+    "fingerprintsMatch": true
+  },
+  "remoteFilesObserved": [
+    "application/binding.json",
+    "application/executable-plan.json",
+    "application/manifest.json",
+    "application/service-contracts.json",
+    "verification/public-evidence.json",
+    "src/standalone/main.ts"
+  ],
+  "issuesEndpoint": {
+    "httpStatus": 403,
+    "verifiedIssueCount": null,
+    "conclusion": "Issue creation and issue linkage are unverified."
+  },
+  "localIntegrationSummary": {
+    "status": "candidate_packaged",
+    "publisherJournalRetainedAtRecordedStoragePath": false,
+    "diagnostic": "The saved integration summary says candidate_packaged. The recorded storage path exists but has no publications journal directory.",
+    "conclusion": "The current remote branch/commit is independently visible through a read-only API check and its manifest fingerprint matches the saved authorization; no durable local publisher receipt was retained."
+  },
+  "limits": [
+    "This proves repository publication, not deployment or SimHours traffic routing.",
+    "A commit author field and matching package fingerprint do not prove a SimHours harness identity or issue creation.",
+    "No mutation was performed during this audit."
+  ]
+}

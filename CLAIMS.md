@@ -1,5 +1,41 @@
 # Milestone 6 — Anthropic provider, Gemini MCP client and controlled real publishing
 
+## 2026-12-20 grading audit addendum
+
+The current checkout and sanitized evidence are audited in [RUBRIC-AUDIT.md](RUBRIC-AUDIT.md). This addendum supersedes older time-bound statements in this file that said no real GitHub repository had ever been created: a read-only authenticated API check now confirms private `Lozaashenafi/harness-library-publish-check-20261219`, `main` at `ce45a8dcfc0457e998779e4e10c1c5d3cbc94a09`. The remote package manifest fingerprint matches the saved signed authorization for `library-run/desk/1.0.0`. The saved integration summary still says `candidate_packaged`, and no durable publisher journal was retained at its recorded storage path. The GitHub issue endpoint returned 403; no issue is claimed. The remote repository is not deployment evidence.
+
+The eight checked-in attempt summaries in [ledger/integration-attempts.json](ledger/integration-attempts.json) all failed closed before a real-model executable version. The actual Claude/OpenRouter application-generation objective remains incomplete. The records distinguish the `$28.107243` cumulative reservation from cost and state that actual Claude cost and normalized token totals were not available in the summary. Do not sum cumulative report rows.
+
+New tracked evidence artifacts: `DESIGN.md`, `RESULTS.md`, `RELEASES.md`, `RUBRIC-AUDIT.md`, `INTERVIEW_QA.md`, `ledger/`, `conversations/`, `molds/`, `deliveries/`, and `tests/grading-audit.test.ts`. The added test checks that failed candidates remain failed in the audit ledger and that package publication is not mislabeled as issue creation or deployment. The existing worktree changes were preserved.
+
+### Validation performed for the grading audit
+
+| Command | Result | Exit |
+| --- | --- | ---: |
+| `npm run build` | Passed | 0 |
+| `npm run build -- --noEmit` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m3.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m4.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m5.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m6.json` | Passed | 0 |
+| `npm test` | First run 231/232 (one failure, output not retained); two subsequent full runs 232/232 | 1, then 0, 0 |
+| `npm run relay:test` | 21/21 | 0 |
+| `npm run test:simulation` | 9/9 scenarios, 84/84 checks | 0 |
+| `node --import tsx --test tests/discovery.test.ts` | 30/30 | 0 |
+| `node --import tsx --test tests/implementation.test.ts` | 38/38 | 0 |
+| `node --import tsx --test tests/examination.test.ts` | 14/14 | 0 |
+| `node --import tsx --test tests/packaging.test.ts` | 5/5 | 0 |
+| `node --import tsx --test tests/publishing.test.ts` | 9/9 | 0 |
+| `node --import tsx --test tests/m6-e2e.test.ts` | 3/3 | 0 |
+| `node --import tsx --test tests/change-order-contract.test.ts` | 8/8 | 0 |
+| `node --import tsx --test tests/grading-audit.test.ts` | 2/2 | 0 |
+| `node --import tsx simulator/examine-products.ts` | Three synthetic products 100/100; defective revision 57/100 and blocked | 0 |
+| `git diff --check` | Clean | 0 |
+
+No paid model call, SimHours run, repository mutation, issue creation or deployment was performed during this audit. A transient aggregate test failure was not reproduced by either subsequent full run; its failing subtest was not retained, so this is disclosed rather than attributed to a cause.
+
+Client trust note: the harness validates plans and package identities locally and makes the one observed private publication traceable by fingerprint. The assignment’s actual deployment, issue linkage and live traffic are not established by that repository. A local holdout result is not external certification.
+
 ## Unified Claude/OpenRouter end-to-end integration update
 
 This update starts from commit `7f74b8e` on `main`. The M6 worktree was already modified and contained uncommitted provider/client, fixture, documentation and test changes; those changes were preserved. The earlier M6 record reported 190 passing main tests, build and M6 typecheck success, and 9/9 simulation scenarios (83/83 checks). Current validation results for this update are recorded below after execution.
@@ -893,3 +929,12 @@ The accepted mold's persisted order-level planning allowance is exhausted (two p
 - Additional safeguard: an unfamiliar-client order cannot trigger a configured external model when the host has no trusted executable profile and no explicitly injected local/test provider. It fails before calling WorldClient or the model provider; accepted order acknowledgment remains unaffected. The exact `check-order_id`/`check-order_id-change` regression verifies zero fake-world calls.
 - Final validation after this safeguard: build, no-emit, M3–M6 typechecks; main 228/228; relay 21/21; simulation 9/9 scenarios and 84/84 checks; discovery 30/30; implementation 38/38; examination 14/14; packaging 5/5; publishing 9/9; change-order contract 6/6; generic release 2/2; trusted profile 1/1; diff check. Every command exited 0.
 - A live contract check has still not arrived at the polling worker. Two worker sessions connected, but the Sim Hours UI did not deliver calls before they were stopped/restarted to load final code. No live contract-check result is claimed.
+
+## Synthetic Factory world transport and rejection diagnostics (2026-12-20)
+
+- Background production processing now validates `world.mcp_url` before constructing or calling the Factory `WorldClient`. External background calls require HTTPS; HTTP loopback is allowed only through the explicit `allowInsecureLocalWorld` option used by local fake-world tests. Synthetic HTTP Factory contract URLs therefore receive no credentials or background calls, while the valid root/change envelopes retain their immediate accepted acknowledgments.
+- A change envelope's copied `world.expires_at` no longer overrides the active root run's persisted expiry. Root orders still require a future expiry, and a change remains rejected when its bound run is closed, expired, stale or mismatched.
+- Every synchronous `submit_order` rejection now logs a JSON reason code with short SHA-256 references for run, order and product. Raw IDs, URLs, tokens and payloads are not logged. Rejection categories distinguish invalid/expired input, closed or stale run binding, missing change binding, run/product mismatch, duplicate root, and concurrent-run limit.
+- Regression reproduces the contract sequence using a synthetic HTTP URL: root submission, change after two seconds with an expired copied expiry, top-level `{accepted:true, product_id:...}` responses, no Factory or model requests, and the same acknowledgments after runtime restart. Additional regression verifies a redacted exact reason code on a genuine product-binding rejection.
+- Local verification after this change: build and no-emit build; M3/M4/M5/M6 typechecks; main tests 230/230; relay 21/21; simulation 9/9 scenarios and 84/84 checks; discovery 30/30; implementation 38/38; examination 14/14; packaging 5/5; publishing 9/9; change-order contract 8/8; generic release 2/2; trusted-profile 1/1; diff check. All exited 0. No files under `data/` were modified.
+- Live status: the updated relay connected to Sim Hours and is waiting for an operator-triggered contract check. No live result has arrived yet. A 9/9 live result is not claimed until the relay receives the official check response.

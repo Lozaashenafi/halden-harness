@@ -25,7 +25,7 @@ async function setup(t: TestContext, domain: "plant" | "library" = "plant", days
   const p = await fixture(domain, days);
   const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), "local-test-"));
   const open = () =>
-    createProductionRuntime({ storageDir, local: p.local, discovery: { provider: p.provider } });
+    createProductionRuntime({ storageDir, local: p.local, discovery: { provider: p.provider }, allowInsecureLocalWorld: true });
   const runtime = open();
   t.after(async () => {
     await runtime.shutdown();

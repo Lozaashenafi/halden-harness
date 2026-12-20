@@ -39,6 +39,9 @@ export async function scenario<D extends Domain>(domain: D, options: Options = {
       discovery: { provider: p.provider },
       examination,
       now: options.now,
+      // This helper only builds isolated local fixtures with an HTTP fake
+      // Factory. Production relay startup never enables this option.
+      allowInsecureLocalWorld: true,
     });
   const runtime = open();
   return {

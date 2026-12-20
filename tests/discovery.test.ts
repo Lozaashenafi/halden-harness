@@ -392,7 +392,7 @@ test("restart reuses immutable artifact and separates reused identifiers by run"
 
 test("unknown client and revision through runtime never activate or notify a release", async (t) => {
   const p = await setup(t);
-  const runtime = createProductionRuntime({ storageDir: p.dir, discovery: { provider: scripted } });
+  const runtime = createProductionRuntime({ storageDir: p.dir, discovery: { provider: scripted }, allowInsecureLocalWorld: true });
   const manager = runtime.orderManager;
   assert.ok(manager.submitOrder(p.order).accepted);
   const ctx = runtime.active()!;
@@ -570,6 +570,7 @@ test("closing a run cancels the outstanding model request", async (t) => {
   const entered = new Promise<void>((r) => (started = r));
   const runtime = createProductionRuntime({
     storageDir: p.dir,
+    allowInsecureLocalWorld: true,
     discovery: {
       provider: new ScriptedProvider(() => {
         started();
@@ -665,7 +666,7 @@ test("Halden model adapter applies a confirmed lower approval threshold and reje
       app_token: service.appToken,
     },
   };
-  const runtime = createProductionRuntime({ storageDir: p.dir, discovery: { provider } });
+  const runtime = createProductionRuntime({ storageDir: p.dir, discovery: { provider }, allowInsecureLocalWorld: true });
   runtime.orderManager.submitOrder(order);
   const ctx = runtime.active()!;
   await ctx.orders.waitForIdle();

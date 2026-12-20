@@ -90,7 +90,7 @@ async function bootstrap(): Promise<{
   const products = new LiveProductStore({ storageDir: dir });
   const orderManager = new OrderManager({
     storageDir: dir,
-    processor: createProductionOrderProcessor({ storageDir: dir, products }),
+    processor: createProductionOrderProcessor({ storageDir: dir, products, allowInsecureLocalWorld: true }),
   });
   const app = new ProductionApp({
     storageDir: dir,
@@ -153,6 +153,7 @@ test("production processor skips persisted completed steps after a restart", asy
         storageDir: dir,
         products,
         workflowStore: progress,
+        allowInsecureLocalWorld: true,
       }),
     });
 
@@ -574,7 +575,7 @@ test("active run isolation, replay, expiry, old approvals and fresh world after 
     removeTempDir(dir);
   });
   let now = Date.UTC(2026, 11, 14);
-  const start = () => createProductionRuntime({ storageDir: dir, now: () => now });
+  const start = () => createProductionRuntime({ storageDir: dir, now: () => now, allowInsecureLocalWorld: true });
   let runtime = start();
   const first = newProductOrder(a);
   const second = {
@@ -644,7 +645,7 @@ test("HTTP and mock relay both run production and pay E1", async (t) => {
     const dir = makeTempDir(),
       world = new FakeWorld();
     await world.start();
-    const runtime = createProductionRuntime({ storageDir: dir, now: () => Date.UTC(2026, 11, 14) });
+    const runtime = createProductionRuntime({ storageDir: dir, now: () => Date.UTC(2026, 11, 14), allowInsecureLocalWorld: true });
     const secret = "local-runtime-fixture";
     const server = createHttpServer({
       runtime,

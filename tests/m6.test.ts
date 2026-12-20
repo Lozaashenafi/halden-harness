@@ -263,6 +263,7 @@ test("M6-06 shared budget accounting includes Claude discovery and planning call
     local: p.local,
     discovery: { provider },
     examination: holdouts("library"),
+    allowInsecureLocalWorld: true,
   });
   t.after(async () => {
     await runtime.shutdown();
@@ -321,6 +322,7 @@ test("M6-07 local budget exhaustion stops metered dispatch at the configured lim
     local: p.local,
     discovery: { provider },
     examination: holdouts("library"),
+    allowInsecureLocalWorld: true,
   });
   t.after(async () => {
     await runtime.shutdown();
@@ -979,6 +981,7 @@ test("local verifier binds fictional deliveries to the candidate product identit
     local: p.local,
     discovery: { provider: p.provider },
     examination: holdouts("library"),
+    allowInsecureLocalWorld: true,
   });
   t.after(async () => {
     await runtime.shutdown();
