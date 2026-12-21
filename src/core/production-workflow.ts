@@ -57,6 +57,8 @@ type ProductionOrderProcessorOptions = {
   examination?: ExaminationConfig;
   factoryRelease?: boolean;
   allowInsecureLocalWorld?: boolean;
+  requireTrustedProfile?: boolean;
+  allowDiscoveryOnlyWithoutProfile?: boolean;
   signal?: AbortSignal;
 };
 
@@ -273,8 +275,19 @@ export function createProductionOrderProcessor(
     // lacks its trusted executable/capability profile. A mold that cannot be
     // safely built or released is not a useful production result. Explicitly
     // injected providers remain available to deterministic local workflows.
-    if (!halden && !options.local && !options.discovery?.provider)
+    if (
+      !halden &&
+      !options.local &&
+      options.requireTrustedProfile &&
+      !options.allowDiscoveryOnlyWithoutProfile
+    )
       throw Error("Generic production build blocked: trusted implementation profile is required.");
+    if (!halden && !options.discovery?.provider)
+      throw Error(
+        options.local
+          ? "Generic production build blocked: a configured model provider is required."
+          : "Generic production build blocked: trusted implementation profile and configured model provider are required.",
+      );
     // Factory contract checks can supply a synthetic world URL. Never send
     // credentials or background mutations to a non-HTTPS external endpoint.
     // Loopback HTTP is available only through an explicit local-test option.
@@ -316,8 +329,12 @@ export function createProductionOrderProcessor(
       }
       workflow.markStep(order.order_id, "discovery");
       if (!halden) {
-        if (!options.local)
+        if (!options.local && !options.allowDiscoveryOnlyWithoutProfile)
           throw Error("Generic production build blocked: trusted implementation profile is required.");
+        if (!options.local)
+          throw Error(
+            "Discovery-only mode completed: discovery evidence and mold were saved; trusted implementation policy and examiner are required before executable planning, build, activation, or release.",
+          );
         await build(options.storageDir, order, result, options.local, {
           ...options.discovery,
           signal: AbortSignal.any(

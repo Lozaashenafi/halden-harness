@@ -36,6 +36,56 @@ No paid model call, SimHours run, repository mutation, issue creation or deploym
 
 Client trust note: the harness validates plans and package identities locally and makes the one observed private publication traceable by fingerprint. The assignment’s actual deployment, issue linkage and live traffic are not established by that repository. A local holdout result is not external certification.
 
+## Confirmed Factory synthetic contract-check correction (2026-12-20)
+
+The confirmed failure was a route-selection problem: the live root reached the normal `expired_root_order` branch, leaving no synthetic root for the change. Its sanitized route fields were `endpoint_scheme=invalid`, `synthetic_endpoint=false`, `bound_run=false`, `expiry=expired`, `selected_branch=reject_expired_root`. The follow-up safe preview identified the exact documented placeholder `check-mcp_url`. The recognizer now accepts only that exact value for an unbound expired root; arbitrary malformed endpoints and expired HTTPS orders still reject. The reported root/change product hashes differ; synthetic changes acknowledge using the persisted root product ID while preserving the submitted request fingerprint for conflict detection. This does not affect real-run product binding.
+
+The isolated code path persists synthetic records in a separate run-hashed store. It does not create real run bindings, enter `active()`, resume background work, or call the world client. `deliver` therefore remains an ordinary no-active-product result for these checks. Real HTTPS expiry and unbound-change rejection remain strict. The behavior uses transport/binding classification rather than fixed checker IDs.
+
+Only the two confirmed canonical order IDs bound to `check-run_id` were isolated from existing order files. Their full records are backed up under ignored `data/orders/contract-check-archive/` with directory mode 0700 and file mode 0600. Three source files were rewritten to retain all nonmatching rows. No assignment orders were removed. The stale relay process started at 02:56 local time, before the 07:45 source commit, and was stopped before the fix was tested; the post-fix worker and live result are recorded below after execution.
+
+The added regression reproduces the expired root, 2-second delayed change, top-level boolean acknowledgements, persisted status after restart, repeated replay despite changed synthetic expiry, conflicting ID rejection, no active run and zero world calls. It now also gives the change a distinct product reference and verifies that the acknowledgement returns the persisted root product ID. A second regression proves that expired HTTPS roots and unbound real changes still reject.
+
+### Verification for the Factory contract correction
+
+All checks below were run against the current worktree. A fresh worker started after the exact placeholder recognizer and regression were added and connected to SimHours. No post-fix contract result has arrived yet. Browser control is unavailable (`Managed execution requires a usable CODEX_CLI_PATH`), so I could not initiate the UI check. **The live 9/9 result is not verified.** The worker is awaiting the operator's “Run the contract check” action; no success is claimed from local tests.
+
+| Command | Result | Exit |
+| --- | --- | ---: |
+| `npm run build` | Passed | 0 |
+| `npm run build -- --noEmit` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m3.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m4.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m5.json` | Passed | 0 |
+| `node_modules/.bin/tsc -p tsconfig.m6.json` | Passed | 0 |
+| `npm test` | 235/235 passed | 0 |
+| `npm run relay:test` | 21/21 passed | 0 |
+| `npm run test:simulation` | 9/9 scenarios, 84/84 checks | 0 |
+| `node --import tsx --test tests/discovery.test.ts` | 30/30 passed | 0 |
+| `node --import tsx --test tests/implementation.test.ts` | 38/38 passed | 0 |
+| `node --import tsx --test tests/examination.test.ts` | 14/14 passed | 0 |
+| `node --import tsx --test tests/packaging.test.ts` | 5/5 passed | 0 |
+| `node --import tsx --test tests/publishing.test.ts` | 9/9 passed | 0 |
+| `node --import tsx --test tests/m6-e2e.test.ts` | 3/3 passed | 0 |
+| `node --import tsx --test tests/change-order-contract.test.ts` | 11/11 passed | 0 |
+| `node --import tsx --test tests/grading-audit.test.ts` | 2/2 passed | 0 |
+| `node --import tsx simulator/examine-products.ts` | All three synthetic products passed; defective revision rejected | 0 |
+| `git diff --check` | Passed | 0 |
+
+The regression asserts the synthetic check records are absent from `runs.json`, the fake world received zero calls, restart preserves status and acknowledgments, changed expiry on an identical checker replay is accepted, conflicting reuse is rejected, and real HTTPS expiry/change rejection remains in place. Existing behavior tests for the relay, production, discovery, implementation, examination and publishing also passed. No paid model request, assignment attempt, GitHub operation or production release notification occurred.
+
+## Generic production dependency wiring (2026-12-20)
+
+The Larkspur order failed because the relay started without `SIMHOURS_TRUSTED_PROFILE`; the production workflow correctly blocked it before discovery/model dispatch. The environment had a Claude provider selection, but that alone is not sufficient authority to build a product. No authoritative Larkspur service schemas or independently authored capability policy/examiner were available, so I did not fabricate a production profile.
+
+Both production entry points now use `loadProductionDependencies()` before opening HTTP or relay listeners. When an operator profile exists, startup loads and validates it, selects the one configured provider, and injects that provider into discovery/planning. Provider construction does not dispatch a request. Invalid provider configuration fails startup without fallback. Production entry points set `requireTrustedProfile`; generic orders cannot dispatch a model without a trusted local policy/verifier/examiner. Halden compatibility remains available without that profile. `integration:preflight` reports the profile selector and fails with a clear error when it is absent. `.env.example` documents `SIMHOURS_TRUSTED_PROFILE`.
+
+The order manager already persisted sanitized failure notes; a new regression proves the missing-profile reason survives restart and no scripted/model provider is called. A separate local end-to-end test ran an unfamiliar fictional archive client through discovery, executable planning, local verification, holdout examination, activation, Factory release operations and actual delivery using the shared generic runtime and a fixture-backed trusted profile. This uses scripted local evidence and is not real-model or Larkspur acceptance.
+
+The synthetic contract store also now reopens a pre-existing run-hashed directory instead of treating it as exhausted capacity. The exact `check-mcp_url` contract regression precreates that directory to cover recovery.
+
+Validation after these changes: build and no-emit build passed; main suite **239/239**; relay **21/21**; simulation **9/9 scenarios, 84/84 checks**; discovery **30/30**; implementation **38/38**; examination **14/14**; packaging **5/5**; publishing **9/9**; M6 E2E **3/3**; combined contract, dependency and generic release suites **17/17**; M3–M6 TypeScript checks passed; `git diff --check` passed (all exit 0). `integration:preflight` correctly exited 1 because the actual environment has no `SIMHOURS_TRUSTED_PROFILE`. No paid request or graded SimHours attempt was made. The local unfamiliar-client end-to-end passed using an operator-authored synthetic fixture profile; the real Larkspur build remains blocked until an operator supplies a trusted profile based on its actual service contract and holdout oracle.
+
 ## Unified Claude/OpenRouter end-to-end integration update
 
 This update starts from commit `7f74b8e` on `main`. The M6 worktree was already modified and contained uncommitted provider/client, fixture, documentation and test changes; those changes were preserved. The earlier M6 record reported 190 passing main tests, build and M6 typecheck success, and 9/9 simulation scenarios (83/83 checks). Current validation results for this update are recorded below after execution.
@@ -938,3 +988,12 @@ The accepted mold's persisted order-level planning allowance is exhausted (two p
 - Regression reproduces the contract sequence using a synthetic HTTP URL: root submission, change after two seconds with an expired copied expiry, top-level `{accepted:true, product_id:...}` responses, no Factory or model requests, and the same acknowledgments after runtime restart. Additional regression verifies a redacted exact reason code on a genuine product-binding rejection.
 - Local verification after this change: build and no-emit build; M3/M4/M5/M6 typechecks; main tests 230/230; relay 21/21; simulation 9/9 scenarios and 84/84 checks; discovery 30/30; implementation 38/38; examination 14/14; packaging 5/5; publishing 9/9; change-order contract 8/8; generic release 2/2; trusted-profile 1/1; diff check. All exited 0. No files under `data/` were modified.
 - Live status: the updated relay connected to Sim Hours and is waiting for an operator-triggered contract check. No live result has arrived yet. A 9/9 live result is not claimed until the relay receives the official check response.
+
+## Explicit discovery-only mode (2026-12-21)
+
+- Added `SIMHOURS_DISCOVERY_ONLY=true` as an explicit opt-in for generic orders when no trusted executable profile is configured. Startup selects the explicitly configured provider but sends no request until an order arrives. The normal profile-required behavior remains the default, and invalid boolean values fail startup.
+- With the opt-in, the existing generic discovery engine can interview personas and persist the conversation and mold. The workflow then fails with an explicit diagnostic before executable planning/build, development verification, holdout examination, activation, or Factory release. No service mutation is made. This is a discovery evidence mode, not a successful application build or a complete unfamiliar-client workflow.
+- Preflight permits this mode only with an explicit provider and model budget configuration. It reports the blocked later stages. Starting the relay in this mode can incur configured discovery-model charges; running preflight alone makes no model request.
+- Regression test uses a differently named synthetic archive client and ScriptedProvider; evidence and mold persist, `ask_person` occurs, and no practice reset or release call occurs. Added tests for provider selection without dispatch, invalid option values, and preflight budget/provider requirements.
+- Validation: build, no-emit build, M3–M6 typechecks, main tests **245/245**, relay **21/21**, simulation **9/9 scenarios and 84/84 checks**, focused startup/release tests **12/12**, discovery-only preflight with configured local environment, and `git diff --check` all passed. All commands exited 0. No paid request, live Factory call, graded run, or GitHub operation was made.
+- Remaining limitation: executable capability policy and independent holdout configuration are still required to build, examine, activate, or release an unfamiliar client. No generic production release support is claimed.

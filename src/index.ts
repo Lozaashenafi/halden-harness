@@ -2,20 +2,25 @@ import { createProductionRuntime } from "./core/production-runtime.js";
 import "dotenv/config";
 import { HARNESS_NAME, HARNESS_VERSION } from "./contract/tools.js";
 import { createHttpServer, readConfig } from "./server.js";
-import { loadTrustedProductionProfile } from "./core/trusted-profile.js";
+import { loadProductionDependencies } from "./core/production-dependencies.js";
 
 try {
   const config = readConfig();
-  const trusted = await loadTrustedProductionProfile();
+  const { trusted, discovery, discoveryOnly } = await loadProductionDependencies();
   const runtime = createProductionRuntime({
     storageDir: config.ordersDir,
     local: trusted?.local,
     examination: trusted?.examination,
     factoryRelease: !!trusted,
+    discovery,
+    requireTrustedProfile: true,
+    allowDiscoveryOnlyWithoutProfile: discoveryOnly,
   });
   console.log(trusted
     ? "Trusted executable profile and local holdout gate loaded; generic Factory releases are enabled for its trusted contracts."
-    : "No trusted executable profile configured; generic builds/releases are blocked. Halden compatibility remains available.");
+    : discoveryOnly
+      ? "Discovery-only mode enabled: generic orders may collect evidence and save molds; executable builds, examination, activation, and release are blocked."
+      : "No trusted executable profile configured; generic builds/releases are blocked. Halden compatibility remains available.");
   const server = createHttpServer({ ...config, runtime });
 
   server.on("error", (error: Error) => {

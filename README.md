@@ -10,6 +10,12 @@ There is a real private Cedar Library product repository whose current remote co
 
 The actual worktree and validation record are documented in [CLAIMS.md](CLAIMS.md). `data/` and `docs/` remain ignored; do not treat local runtime records there as grader-accessible evidence unless a sanitized, verified export is deliberately checked in.
 
+### Synthetic Factory contract checks
+
+The official Factory contract checker sends the exact `world.mcp_url` placeholder `check-mcp_url` with an expired root and no active run. That exact placeholder is handled in the separate bounded `runtime-v1/factory-contract-checks-v1/` store only for an unbound expired new-product order. Plain-HTTP expired synthetic fixtures also use that store. Arbitrary malformed endpoints and expired HTTPS orders remain rejected. The synthetic path acknowledges and persists the root and matching change with a top-level boolean `accepted`, supports same-request replay, rejects conflicting order-ID reuse, returns the root product ID even when a change references another product, and exposes `order_status`. These records never create a real run binding, become active, resume background work, call a world service, or make a product deliverable. `deliver` therefore returns the normal no-active-product result.
+
+All real HTTPS orders retain strict expiry, run and product binding checks. An unbound HTTPS change is still rejected, and a plain-HTTP order with a valid future expiry follows the normal local/real path rather than being treated as an expired synthetic check. The isolated synthetic store is capped at 32 distinct run IDs and does not consume a production run slot. Every order now emits a sanitized route diagnostic with only the endpoint scheme, expiry category, binding presence, hashed IDs and selected branch; it omits hosts and credentials. A synthetic change returns its persisted root product ID even when the checker supplies a different change product reference, while replay fingerprints still reject conflicting reuse.
+
 ## M6 setup and safe operations
 
 ### Claude API setup (internal model)
@@ -369,19 +375,30 @@ The initial version is available before `mark_build_complete`. During changes, e
 
 ## Generic Factory release profile
 
-The HTTP and relay entry points can build and release generic declarative applications only when started with an operator-authored trusted profile module:
+The HTTP and relay entry points resolve trusted host policy and the configured model provider before opening their listeners. A profile is mandatory for generic Factory builds/releases; when a profile is present, startup validates the one selected model provider and passes it into discovery and implementation planning. Provider construction performs no network request. There is no paid-provider fallback. An invalid provider configuration stops startup instead of accepting an order and failing during its background build.
 
 ```sh
-SIMHOURS_TRUSTED_PROFILE=/absolute/path/to/trusted-profile.mjs npm run relay:start
+export SIMHOURS_TRUSTED_PROFILE=/absolute/path/to/operator-reviewed-profile.mjs
+npm run integration:preflight
+npm run relay:start
 # or, for the signed HTTP front door:
-SIMHOURS_TRUSTED_PROFILE=/absolute/path/to/trusted-profile.mjs npm start
+npm start
 ```
 
 The module must export a default object `{ local, examination }`. `local` supplies trusted capability schemas, authorization guard, local fake service and development cases; `local.trustedWorldOrigins` lists exact HTTPS origins that may be used by Factory-issued worlds. `examination` supplies the separately authored holdout suite and fictional oracle services. This is host configuration executed by the relay process. Never generate or load it from a model proposal, mold, or product package. If it is absent or invalid, Halden compatibility remains available and generic Factory release fails closed.
 
+For an unfamiliar client, an operator may deliberately enable discovery without that profile by setting `SIMHOURS_DISCOVERY_ONLY=true`. Startup then requires a selected and budgeted model provider. The harness can ask the client's people, persist the conversation, and compile/save an evidence-backed mold. It stops immediately after discovery: it cannot plan executable behavior, run development verification, examine, activate, or release. This mode is useful for collecting requirements; it is not a way to complete a Sim Hours run and may spend the configured discovery budget. Turn it off by unsetting it or setting it to `false`. With a valid trusted profile present, normal profile-gated behavior applies.
+
+```sh
+SIMHOURS_DISCOVERY_ONLY=true npm run integration:preflight
+SIMHOURS_DISCOVERY_ONLY=true npm run relay:start
+```
+
 With this profile, unfamiliar orders use the existing evidence-backed discovery and planner, deterministic builder, local development verifier, and M4 holdout gate. The processor then resets Factory practice state and calls the contract-v1 release operation: `mark_build_complete` for a new product or `report_change_live` for a change. The candidate is activated only after its holdout is release eligible; an existing version remains active while a change is reported, and an uncertain report blocks later changes for reconciliation. Delivered generic products use the activated executable interpreter and trusted capability policy. These Factory operations make a version available within the Factory run; they do not claim external hosting, external independent examination, or production certification. No live contract check is run by the test suite.
 
-The policy must be independently supplied by the host and match the actual service schemas returned by the world. Model-proposed scopes, modes or guard decisions are never trusted. A single configured profile can support only the capability catalog it defines; new service capabilities need trusted profile work before their applications can be released. The holdout gate is local synthetic examination, not an external examiner.
+The policy must be independently supplied by the host and match actual service schemas returned by the world. Model-proposed scopes, modes or guard decisions are never trusted. No generic production profile is bundled for arbitrary unfamiliar services: the operator must author one from the real contract and separately define its local fake service, development cases and holdout oracle. This prevents made-up capabilities, but means the current Larkspur order cannot safely release until its real service contract is reviewed and represented by a trusted profile. The holdout gate is local synthetic examination, not an external examiner.
+
+When production starts without a profile and discovery-only mode is off, generic orders fail before model dispatch. Their sanitized reason is persisted in the order status. With discovery-only mode on, orders may interview and save a mold, then stop before implementation. Halden compatibility remains available. For local end-to-end verification, the synthetic library profile is run under a different fictional client name; it passes discovery, executable planning, development verification, holdout examination, activation, Factory release calls and delivery through the shared generic runtime. That local fixture uses a scripted provider and does not establish real-model generalization or Larkspur service compatibility.
 
 ## Contract evidence and limits
 

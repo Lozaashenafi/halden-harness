@@ -9,9 +9,12 @@ import { createProductionRuntime } from "../src/core/production-runtime.js";
 import { fixture } from "../simulator/products.js";
 import { holdouts } from "../simulator/holdouts.js";
 import { WorldClient } from "../src/core/world-client.js";
+import { MoldStore } from "../src/mold/store.js";
+import { ConversationStore } from "../src/discovery/conversation-store.js";
 
-test("trusted generic candidate is examined, released through Factory v1 and routed to its interpreter", async (t) => {
+test("trusted generic candidate for an unfamiliar synthetic client is examined, released and executed", async (t) => {
   const p = await fixture("library");
+  p.order.client_name = "Willow Quay Archive";
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "generic-factory-release-"));
   const factoryToken = "fixture-factory-token";
   const appToken = "fixture-app-token";
@@ -61,7 +64,7 @@ test("trusted generic candidate is examined, released through Factory v1 and rou
     if (name === "view") {
       reply({
         brief: "A fictional library handles book reservations.",
-        client_name: "Cedar Library",
+        client_name: p.order.client_name,
         people: [{ id: "shelf-83", name: "Fictional librarian", role: "Librarian" }],
         virtual_time: p.order.virtual_now,
         phase: "order",
@@ -134,6 +137,40 @@ test("trusted generic candidate is examined, released through Factory v1 and rou
   assert.equal(effects.filter((effect) => effect.name === "book_hold").length, 1);
   assert.equal(effects[0]?.args.isbn, "ISBN-NEW-42");
   assert.equal(runtime.active()!.implementation().engine.db.jobs !== undefined, true);
+});
+
+test("explicit discovery-only mode saves an unfamiliar client's evidence and mold, then blocks all build/release work", async (t) => {
+  const p = await fixture("library");
+  p.order.client_name = "Fictional Cedar Archive";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "generic-discovery-only-"));
+  const runtime = createProductionRuntime({
+    storageDir: dir,
+    discovery: { provider: p.provider },
+    requireTrustedProfile: true,
+    allowDiscoveryOnlyWithoutProfile: true,
+    allowInsecureLocalWorld: true,
+  });
+  t.after(async () => {
+    await runtime.shutdown();
+    p.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  assert.equal(runtime.orderManager.submitOrder(p.order).accepted, true);
+  await runtime.active()!.orders.waitForIdle();
+  const status = runtime.orderManager.getOrderStatus(p.order.order_id);
+  assert.equal(status?.state, "failed");
+  assert.match(status?.note ?? "", /Discovery-only mode completed/);
+
+  const runDir = runtime.active()!.dir;
+  const mold = new MoldStore(runDir, p.order).history().find((item) => item.orderId === p.order.order_id);
+  assert.ok(mold?.completeness.ready);
+  assert.ok(new ConversationStore(runDir, p.order).data.records.some((record) => record.answer));
+  assert.ok(p.calls.includes("ask_person"));
+  assert.equal(p.calls.includes("practice_reset"), false);
+  assert.equal(p.calls.includes("mark_build_complete"), false);
+  assert.equal(p.calls.includes("report_change_live"), false);
+  assert.equal(runtime.active()!.orders.canServe(p.order.product_id ?? p.order.order_id), false);
 });
 
 test("generic change reports live before switching the executable version", async (t) => {

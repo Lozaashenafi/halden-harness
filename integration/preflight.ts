@@ -26,6 +26,32 @@ export function preflight(env: NodeJS.ProcessEnv = process.env) {
   const warnings: string[] = [];
   const report: Record<string, unknown> = {};
 
+  const trustedProfile = env.SIMHOURS_TRUSTED_PROFILE?.trim() ?? "";
+  const discoveryOnly = env.SIMHOURS_DISCOVERY_ONLY === "true";
+  if (
+    env.SIMHOURS_DISCOVERY_ONLY !== undefined &&
+    env.SIMHOURS_DISCOVERY_ONLY !== "true" &&
+    env.SIMHOURS_DISCOVERY_ONLY !== "false"
+  ) errors.push("SIMHOURS_DISCOVERY_ONLY must be true or false.");
+  report.trustedProfile = {
+    configured: Boolean(trustedProfile),
+    filePresent: trustedProfile ? fs.existsSync(path.resolve(trustedProfile)) : false,
+  };
+  report.discoveryOnly = discoveryOnly;
+  if (!trustedProfile) {
+    if (!discoveryOnly)
+      errors.push("SIMHOURS_TRUSTED_PROFILE is required for generic production builds/releases.");
+    else
+      warnings.push("Discovery-only mode: evidence and molds may be saved; executable planning, build, examination, activation, and release are blocked.");
+  } else {
+    try {
+      if (!fs.statSync(path.resolve(trustedProfile)).isFile())
+        errors.push("SIMHOURS_TRUSTED_PROFILE must point to a file.");
+    } catch {
+      errors.push("SIMHOURS_TRUSTED_PROFILE does not point to an existing file.");
+    }
+  }
+
   const mode = env.MODEL_PROVIDER?.trim() || "";
   const sandbox = sandboxActive(env);
   const provider: Record<string, unknown> = { mode: mode || "(unset)", sandbox };
@@ -52,6 +78,12 @@ export function preflight(env: NodeJS.ProcessEnv = process.env) {
     warnings.push("No local model provider is selected.");
   }
   report.provider = provider;
+  if (discoveryOnly && !trustedProfile) {
+    if (!sandbox && !["anthropic", "openai"].includes(mode))
+      errors.push("Discovery-only mode requires one explicitly selected model provider.");
+    if (!sandbox && env.LOCAL_MODEL_ENABLED !== "true")
+      errors.push("Discovery-only model dispatch requires LOCAL_MODEL_ENABLED=true.");
+  }
   try {
     report.requestTimeoutMs = requestTimeoutMs(env);
   } catch {

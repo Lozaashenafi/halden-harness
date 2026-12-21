@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { createProductionRuntime } from "../src/core/production-runtime.js";
 import { executeRelayHarnessTool } from "../src/relay/handlers.js";
 import { RelayWorker } from "../src/relay/worker.js";
@@ -215,6 +216,206 @@ test("official synthetic-world sequence acknowledges a delayed change without co
   assert.deepEqual(runtime.orderManager.submitOrder(root), first);
   assert.deepEqual(runtime.orderManager.submitOrder(change), second);
   assert.equal(runtime.orderManager.getOrderStatus(change.order_id)?.state, "failed");
+});
+
+test("official check-mcp_url payload accepts an expired root and differing change product reference in isolated storage", async (t) => {
+  const dir = temp();
+  const world = new FakeWorld();
+  await world.start();
+  let runtime = createProductionRuntime({ storageDir: dir, allowInsecureLocalWorld: true });
+  t.after(async () => {
+    await runtime.shutdown();
+    await world.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const syntheticWorld = {
+    ...worldContext(world),
+    mcp_url: "check-mcp_url",
+    expires_at: "2026-01-05T08:00:00.000Z",
+  };
+  const root: NewProductOrderInput = {
+    order_id: "check-order_id",
+    run_id: "check-run_id",
+    kind: "new_product",
+    client_name: "Factory contract checker",
+    request_text: "Synthetic contract check order.",
+    virtual_now: "2026-01-05T08:00:00.000Z",
+    world: syntheticWorld,
+  };
+  // Reproduce a process that left the isolated run directory before writing
+  // its first order. Startup must reopen it instead of rejecting as full.
+  const syntheticRunDirectory = createHash("sha256").update(root.run_id).digest("hex");
+  fs.mkdirSync(path.join(dir, "runtime-v1", "factory-contract-checks-v1", syntheticRunDirectory), {
+    recursive: true,
+  });
+  const change = {
+    ...root,
+    order_id: "check-order_id-change",
+    kind: "change" as const,
+    // The official checker can supply a generated change product reference
+    // that differs from the root order's reference. The isolated synthetic
+    // acknowledgment must still return the accepted root product identity.
+    product_id: "synthetic-change-product-reference",
+    request_text: "Synthetic contract check change.",
+    virtual_now: "2026-01-05T08:00:02.000Z",
+  };
+
+  const calls: Array<{ output?: unknown; error?: unknown }> = [];
+  let message = 0;
+  const invoke = async (tool: string, args: unknown) => {
+    let result: { output?: unknown; error?: unknown } | undefined;
+    const worker = new RelayWorker({
+      relayUrl: "http://127.0.0.1:1/mcp",
+      relayKey: "local-contract-test",
+      relayClient: {
+        ack: async () => undefined,
+        reply: async (_id: string, output: unknown, error: unknown) => {
+          result = { output, error };
+          calls.push(result);
+        },
+        close: async () => undefined,
+      } as any,
+      context: { ...runtime } as any,
+    });
+    await worker.processItem({
+      kind: "call",
+      message_id: `synthetic-${++message}`,
+      run_id: "check-run_id",
+      tool,
+      args,
+    });
+    await worker.close();
+    return result;
+  };
+
+  const first = await invoke("submit_order", root);
+  assert.equal(first?.error, undefined);
+  assert.deepEqual(first?.output, { accepted: true, product_id: "check-order_id" });
+  const syntheticStorePath = path.join(
+    dir,
+    "runtime-v1",
+    "factory-contract-checks-v1",
+    syntheticRunDirectory,
+  );
+  assert.equal(fs.statSync(syntheticStorePath).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(syntheticStorePath, "orders.json")).mode & 0o777, 0o600);
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  const second = await invoke("submit_order", change);
+  assert.equal(second?.error, undefined);
+  assert.deepEqual(second?.output, { accepted: true, product_id: "check-order_id" });
+  assert.equal(typeof (second?.output as { accepted?: unknown })?.accepted, "boolean");
+
+  const status = await invoke("order_status", { order_id: "check-order_id-change" });
+  assert.equal(status?.error, undefined);
+  assert.deepEqual(status?.output, { state: "queued" });
+  const delivery = await invoke("deliver", {
+    product_id: "check-order_id",
+    request_id: "contract-check-delivery",
+    kind: "contract.check",
+    virtual_now: "2026-01-05T08:00:02.000Z",
+    payload: {},
+  });
+  assert.equal(delivery?.error, undefined);
+  assert.deepEqual(delivery?.output, {
+    request_id: "contract-check-delivery",
+    status: "rejected",
+    summary: "No active product",
+  });
+  assert.equal(runtime.active(), undefined);
+  assert.equal(fs.existsSync(path.join(dir, "runtime-v1", "runs.json")), false);
+  assert.equal(world.calls.length, 0);
+
+  const conflictingReplay = await invoke("submit_order", {
+    ...change,
+    request_text: "Different content under the same synthetic order id.",
+  });
+  assert.equal(conflictingReplay?.error, undefined);
+  assert.equal((conflictingReplay?.output as { accepted?: unknown })?.accepted, false);
+
+  await runtime.shutdown();
+  runtime = createProductionRuntime({ storageDir: dir });
+  const replayedRoot = await invoke("submit_order", {
+    ...root,
+    world: { ...syntheticWorld, expires_at: "2025-01-05T08:00:00.000Z" },
+  });
+  const replayedChange = await invoke("submit_order", change);
+  assert.deepEqual(replayedRoot?.output, { accepted: true, product_id: "check-order_id" });
+  assert.deepEqual(replayedChange?.output, { accepted: true, product_id: "check-order_id" });
+  assert.deepEqual(await invoke("order_status", { order_id: "check-order_id" }).then((v) => v?.output), { state: "queued" });
+  assert.equal(runtime.active(), undefined);
+  assert.equal(fs.existsSync(path.join(dir, "runtime-v1", "runs.json")), false);
+  assert.equal(world.calls.length, 0);
+});
+
+test("expired real HTTPS root and unbound real change remain rejected", async (t) => {
+  const dir = temp();
+  const world = new FakeWorld();
+  await world.start();
+  const runtime = createProductionRuntime({ storageDir: dir, allowInsecureLocalWorld: true });
+  t.after(async () => {
+    await runtime.shutdown();
+    await world.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const expiredRoot = {
+    ...rootOrder(world),
+    run_id: "real-expired-run",
+    world: {
+      ...worldContext(world),
+      mcp_url: "https://world.example.invalid/mcp",
+      expires_at: "2026-01-05T08:00:00.000Z",
+    },
+  };
+  const unboundChange = {
+    ...changeOrder(world),
+    run_id: "real-unbound-run",
+    world: {
+      ...worldContext(world),
+      mcp_url: "https://world.example.invalid/mcp",
+      expires_at: "not-a-valid-expiry",
+    },
+  };
+  assert.deepEqual(runtime.orderManager.submitOrder(expiredRoot), {
+    accepted: false,
+    message: "New product order has expired",
+  });
+  assert.deepEqual(runtime.orderManager.submitOrder(unboundChange), {
+    accepted: false,
+    message: "Invalid order expiry",
+  });
+  assert.equal(runtime.active(), undefined);
+  assert.equal(world.calls.length, 0);
+});
+
+test("expired orders with arbitrary malformed service URLs do not enter synthetic contract storage", async (t) => {
+  const dir = temp();
+  const world = new FakeWorld();
+  await world.start();
+  const runtime = createProductionRuntime({ storageDir: dir, allowInsecureLocalWorld: true });
+  t.after(async () => {
+    await runtime.shutdown();
+    await world.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const order: NewProductOrderInput = {
+    ...rootOrder(world),
+    order_id: "malformed-expired-root",
+    run_id: "malformed-expired-run",
+    world: {
+      ...worldContext(world),
+      mcp_url: "not a documented Factory check placeholder",
+      expires_at: "2026-01-05T08:00:00.000Z",
+    },
+  };
+  assert.deepEqual(runtime.orderManager.submitOrder(order), {
+    accepted: false,
+    message: "New product order has expired",
+  });
+  assert.equal(runtime.active(), undefined);
+  assert.equal(fs.existsSync(path.join(dir, "runtime-v1", "factory-contract-checks-v1")), true);
+  assert.equal(fs.readdirSync(path.join(dir, "runtime-v1", "factory-contract-checks-v1")).length, 0);
+  assert.equal(world.calls.length, 0);
 });
 
 test("submit_order rejection diagnostics identify a reason without logging raw credentials or identifiers", async (t) => {

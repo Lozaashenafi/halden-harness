@@ -188,6 +188,12 @@ export class OrderManager {
     );
   }
 
+  /** Return the persisted root order for this run-scoped manager, if present. */
+  rootOrderRecord(): OrderRecord | undefined {
+    const record = [...this.ordersByOrderId.values()].find((candidate) => candidate.order.kind === "new_product");
+    return record ? structuredClone(record) : undefined;
+  }
+
   canChange(product: string, acceptedMold = false, client?: string, excludingOrderId?: string) {
     const ordered = [...this.ordersByOrderId.values()];
     const currentIndex = excludingOrderId === undefined

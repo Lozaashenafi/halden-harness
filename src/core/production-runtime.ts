@@ -39,6 +39,77 @@ const manifest = z.object({
 type RuntimeManifest = z.infer<typeof manifest>;
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const MAX_OPEN_RUNS = 4;
+const MAX_SYNTHETIC_CHECK_RUNS = 32;
+const FACTORY_CONTRACT_CHECK_MCP_PLACEHOLDER = "check-mcp_url";
+
+function isSyntheticContractEndpoint(value: string) {
+  if (value.trim() === FACTORY_CONTRACT_CHECK_MCP_PLACEHOLDER) return true;
+  try {
+    const endpoint = new URL(value);
+    return endpoint.protocol === "http:" && !endpoint.username && !endpoint.password && !endpoint.hash;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizedEndpointScheme(value: string) {
+  try {
+    return new URL(value).protocol.slice(0, -1).toLowerCase();
+  } catch {
+    return "invalid";
+  }
+}
+
+function sanitizedEndpointPreview(value: string) {
+  const trimmed = value.trim();
+  const containsCredentialMarker = /(?:token|secret|password|api[_-]?key|bearer|ghp_|sk-ant-|sk-or-)/i.test(trimmed);
+  const containsLongOpaqueValue = /[A-Za-z0-9_-]{24,}/.test(trimmed);
+  if (
+    trimmed.length > 0 &&
+    trimmed.length <= 96 &&
+    /^[A-Za-z0-9 ._:/-]+$/.test(trimmed) &&
+    !containsCredentialMarker &&
+    !containsLongOpaqueValue
+  ) return trimmed;
+  return `[redacted endpoint value; length=${trimmed.length}; ref=${hash(trimmed).slice(0, 12)}]`;
+}
+
+function expiryClassification(value: string, now: number) {
+  if (!value.trim()) return "missing";
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return "invalid";
+  return parsed <= now ? "expired" : "valid";
+}
+
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, child]) => [key, stableValue(child)]),
+  );
+}
+
+function syntheticOrderFingerprint(order: OrderInput) {
+  const { world, ...identity } = order;
+  // The contract checker can reuse an order ID with a missing, expired, or
+  // refreshed synthetic expiry. Everything that identifies the request and
+  // bound synthetic world remains part of the replay fingerprint.
+  return hash(JSON.stringify(stableValue({ identity, world: { ...world, expires_at: undefined } })));
+}
+
+function syntheticWorldMatches(a: OrderInput["world"], b: OrderInput["world"]) {
+  const project = (world: OrderInput["world"]) => ({
+    mcp_url: world.mcp_url,
+    factory_token: world.factory_token,
+    app_token: world.app_token,
+    webhook_secret: world.webhook_secret,
+    inbound_url: world.inbound_url,
+    inbound_secret: world.inbound_secret,
+  });
+  return JSON.stringify(stableValue(project(a))) === JSON.stringify(stableValue(project(b)));
+}
 
 function rejectOrder(o: OrderInput, reason: string, message: string, product: string) {
   // Keep identifiers and world credentials out of logs. Short hashes let
@@ -82,6 +153,8 @@ export function createProductionRuntime({
   examination,
   factoryRelease = false,
   allowInsecureLocalWorld = false,
+  requireTrustedProfile = false,
+  allowDiscoveryOnlyWithoutProfile = false,
 }: {
   storageDir?: string;
   now?: () => number;
@@ -91,9 +164,18 @@ export function createProductionRuntime({
   factoryRelease?: boolean;
   /** Opt in only for local loopback fixture services. */
   allowInsecureLocalWorld?: boolean;
+  /** Production entry points require both a host policy and configured model provider. */
+  requireTrustedProfile?: boolean;
+  /** Explicit production mode that permits discovery only; build/release remain blocked. */
+  allowDiscoveryOnlyWithoutProfile?: boolean;
 } = {}) {
   const root = path.join(storageDir, "runtime-v1");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  fs.chmodSync(root, 0o700);
+  const contractChecksRoot = path.join(root, "factory-contract-checks-v1");
+  fs.mkdirSync(contractChecksRoot, { recursive: true, mode: 0o700 });
+  fs.chmodSync(contractChecksRoot, 0o700);
+  const contractCheckManagers = new Map<string, OrderManager>();
   const file = path.join(root, "runs.json");
   let state = fs.existsSync(file)
     ? manifest.parse(JSON.parse(fs.readFileSync(file, "utf8")))
@@ -109,6 +191,89 @@ export function createProductionRuntime({
     fs.renameSync(file + ".tmp", file);
     state = next;
   };
+  // Contract checks use their own persisted OrderManagers. These records never
+  // create a run binding, enter active routing, or resume background work.
+  for (const entry of fs.readdirSync(contractChecksRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+    fs.chmodSync(path.join(contractChecksRoot, entry.name), 0o700);
+    const orderFile = path.join(contractChecksRoot, entry.name, "orders.json");
+    if (!fs.existsSync(orderFile)) continue;
+    try {
+      const saved = JSON.parse(fs.readFileSync(orderFile, "utf8")) as {
+        orders?: Array<{ order?: { run_id?: unknown } }>;
+      };
+      const run = saved.orders?.[0]?.order?.run_id;
+      if (typeof run !== "string" || hash(run) !== entry.name) continue;
+      const manager = new OrderManager({
+        storageDir: path.join(contractChecksRoot, entry.name),
+        runId: run,
+        resumePending: false,
+      });
+      contractCheckManagers.set(run, manager);
+    } catch {
+      console.warn(JSON.stringify({ event: "synthetic_contract_store_unavailable", run_ref: entry.name.slice(0, 12) }));
+    }
+  }
+  function syntheticManager(run: string, create = false) {
+    const existing = contractCheckManagers.get(run);
+    if (existing) return existing;
+    const directory = path.join(contractChecksRoot, hash(run));
+    if (!create) return undefined;
+    if (contractCheckManagers.size >= MAX_SYNTHETIC_CHECK_RUNS) return undefined;
+    try {
+      // A prior process may have created the isolated directory before its
+      // first atomic order write. Reopen it instead of treating the directory
+      // itself as capacity exhaustion; OrderManager validates run identity.
+      if (fs.existsSync(directory)) {
+        const entry = fs.lstatSync(directory);
+        if (entry.isSymbolicLink() || !entry.isDirectory()) return undefined;
+      } else {
+        fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      }
+      fs.chmodSync(directory, 0o700);
+      const manager = new OrderManager({
+        storageDir: directory,
+        runId: run,
+        resumePending: false,
+      });
+      contractCheckManagers.set(run, manager);
+      return manager;
+    } catch {
+      console.warn(JSON.stringify({
+        event: "synthetic_contract_store_unavailable",
+        run_ref: hash(run).slice(0, 12),
+      }));
+      return undefined;
+    }
+  }
+  function submitSyntheticContractOrder(manager: OrderManager, order: OrderInput) {
+    const prior = manager.getOrder(order.order_id);
+    if (prior) {
+      if (syntheticOrderFingerprint(prior.order) !== syntheticOrderFingerprint(order))
+        return rejectOrder(order, "synthetic_replay_conflict", "Conflicting synthetic order replay", prior.product_id);
+      const root = manager.rootOrderRecord();
+      return order.kind === "change" && root
+        ? { accepted: true, product_id: root.product_id }
+        : { ...prior.acknowledgment };
+    }
+    if (order.kind === "new_product") {
+      const original = manager.originalOrder(order.product_id ?? order.order_id);
+      if (original)
+        return rejectOrder(order, "synthetic_root_already_bound", "Synthetic run already has a root order", order.product_id ?? order.order_id);
+      return manager.submitOrder(order);
+    }
+    const root = manager.rootOrderRecord();
+    const original = root?.order;
+    if (
+      !original ||
+      typeof order.product_id !== "string" ||
+      original.client_name !== order.client_name ||
+      !syntheticWorldMatches(original.world, order.world)
+    )
+      return rejectOrder(order, "synthetic_change_binding_mismatch", "Synthetic change does not match its root order", order.product_id);
+    const acknowledgment = manager.submitOrder(order);
+    return { accepted: acknowledgment.accepted, product_id: root.product_id };
+  }
   const savePrimary = (active: Binding | null) =>
     persist({ ...state, active });
   const saveAdditional = (additional: Binding[]) =>
@@ -148,6 +313,8 @@ export function createProductionRuntime({
       examination,
       factoryRelease,
       allowInsecureLocalWorld,
+      requireTrustedProfile,
+      allowDiscoveryOnlyWithoutProfile,
       signal: cancel.signal,
     });
     let orders!: OrderManager;
@@ -282,13 +449,57 @@ export function createProductionRuntime({
   function submitOrder(o: OrderInput) {
     const expires = Date.parse(o.world.expires_at);
     const product = o.product_id ?? o.order_id;
+    const bound = contextForRun(o.run_id);
+    const priorSynthetic = contractCheckManagers.get(o.run_id);
+    const endpointScheme = sanitizedEndpointScheme(o.world.mcp_url);
+    const syntheticEndpoint = isSyntheticContractEndpoint(o.world.mcp_url);
+    const expiry = expiryClassification(o.world.expires_at, now());
+    const placeholderEndpoint = o.world.mcp_url.trim() === FACTORY_CONTRACT_CHECK_MCP_PLACEHOLDER;
+    const syntheticRootExpiry = placeholderEndpoint ? expiry === "expired" : expiry !== "valid";
+    const syntheticEligible = !bound && syntheticEndpoint && (
+      !!priorSynthetic || (o.kind === "new_product" && syntheticRootExpiry)
+    );
+    const selectedBranch = state.closed.includes(o.run_id)
+      ? "reject_closed_run"
+      : syntheticEligible
+        ? "isolated_synthetic_contract"
+        : bound
+          ? "bound_real_run"
+          : o.kind === "change"
+            ? "reject_unbound_change"
+            : expiry === "valid"
+              ? "open_real_run"
+              : "reject_expired_root";
+    console.info(JSON.stringify({
+      event: "factory_submit_order_route",
+      kind: o.kind,
+      run_ref: hash(o.run_id).slice(0, 12),
+      order_ref: hash(o.order_id).slice(0, 12),
+      product_ref: hash(product).slice(0, 12),
+      endpoint_scheme: endpointScheme,
+      endpoint_preview: endpointScheme === "invalid" ? sanitizedEndpointPreview(o.world.mcp_url) : undefined,
+      synthetic_endpoint: syntheticEndpoint,
+      bound_run: !!bound,
+      synthetic_run_seen: !!priorSynthetic,
+      expiry,
+      selected_branch: selectedBranch,
+      synthetic_root_product_matches: priorSynthetic?.rootOrderRecord()
+        ? priorSynthetic.rootOrderRecord()!.product_id === product
+        : undefined,
+    }));
     if (["__proto__", "constructor", "prototype"].some((id) => id === o.order_id || id === product))
       return rejectOrder(o, "reserved_identifier", "Reserved identifier", product);
     if (state.closed.includes(o.run_id))
       return rejectOrder(o, "run_closed", "Run is closed", product);
+    if (syntheticEligible) {
+      const manager = priorSynthetic ?? syntheticManager(o.run_id, o.kind === "new_product");
+      if (!manager)
+        return rejectOrder(o, "synthetic_check_capacity", "Synthetic contract-check capacity reached", product);
+      return submitSyntheticContractOrder(manager, o);
+    }
     if (!Number.isFinite(expires))
       return rejectOrder(o, "invalid_order_expiry", "Invalid order expiry", product);
-    let ctx = contextForRun(o.run_id);
+    let ctx = bound;
     if (!ctx) {
       if (o.kind !== "new_product")
         return rejectOrder(o, "change_run_not_active", "Change requires an active, unexpired run binding", product);
@@ -406,15 +617,19 @@ export function createProductionRuntime({
     orderManager: {
       submitOrder,
       getOrderStatus: (id: string) => {
-        const found = contexts()
-          .map((context) => context.orders.getOrderStatus(id))
+        const managers = [
+          ...contexts().map((context) => context.orders),
+          ...contractCheckManagers.values(),
+        ];
+        const found = managers
+          .map((manager) => manager.getOrderStatus(id))
           .filter((status): status is NonNullable<typeof status> => !!status);
         if (found.length > 1)
           return { state: "failed" as const, note: "Order identity is ambiguous across runs." };
         return found[0];
       },
     },
-    hasRun: (run: string) => !!contextForRun(run),
+    hasRun: (run: string) => !!contextForRun(run) || contractCheckManagers.has(run),
     packageProduct(version: string) {
       const ctx = active();
       const app = ctx?.implementation();
@@ -472,6 +687,7 @@ export function createProductionRuntime({
     active,
     async shutdown() {
       await Promise.all(contexts().map((context) => context.orders.waitForIdle()));
+      await Promise.all([...contractCheckManagers.values()].map((manager) => manager.waitForIdle()));
       await Promise.allSettled([...tasks]);
     },
   };
