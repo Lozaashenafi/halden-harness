@@ -6,21 +6,23 @@ import { loadProductionDependencies } from "./core/production-dependencies.js";
 
 try {
   const config = readConfig();
-  const { trusted, discovery, discoveryOnly } = await loadProductionDependencies();
+  const { trusted, discovery, discoveryOnly, autonomous } =
+    await loadProductionDependencies();
   const runtime = createProductionRuntime({
     storageDir: config.ordersDir,
     local: trusted?.local,
     examination: trusted?.examination,
-    factoryRelease: !!trusted,
+    factoryRelease: !!trusted || autonomous,
     discovery,
     requireTrustedProfile: true,
     allowDiscoveryOnlyWithoutProfile: discoveryOnly,
+    autonomousBuild: autonomous,
   });
   console.log(trusted
     ? "Trusted executable profile and local holdout gate loaded; generic Factory releases are enabled for its trusted contracts."
     : discoveryOnly
       ? "Discovery-only mode enabled: generic orders may collect evidence and save molds; executable builds, examination, activation, and release are blocked."
-      : "No trusted executable profile configured; generic builds/releases are blocked. Halden compatibility remains available.");
+      : "No trusted executable profile configured; unknown clients are built autonomously from the discovered mold. Halden compatibility remains available.");
   const server = createHttpServer({ ...config, runtime });
 
   server.on("error", (error: Error) => {

@@ -12,6 +12,7 @@
     "relay:test": "tsx --test tests/relay.test.ts",
     "test:simulation": "tsx simulator/run-scenarios.ts",
     "build": "tsc",
+    "evidence:export": "tsx src/evidence/cli.ts",
     "integration:preflight": "tsx integration/preflight.ts",
     "integration:authorize": "tsx integration/authorize.ts",
     "integration:models": "tsx integration/models.ts",

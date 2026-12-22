@@ -40,7 +40,9 @@ export function preflight(env: NodeJS.ProcessEnv = process.env) {
   report.discoveryOnly = discoveryOnly;
   if (!trustedProfile) {
     if (!discoveryOnly)
-      errors.push("SIMHOURS_TRUSTED_PROFILE is required for generic production builds/releases.");
+      warnings.push(
+        "No trusted profile: an unknown client is built autonomously from its discovered mold. Halden compatibility stays available.",
+      );
     else
       warnings.push("Discovery-only mode: evidence and molds may be saved; executable planning, build, examination, activation, and release are blocked.");
   } else {

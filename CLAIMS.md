@@ -997,3 +997,23 @@ The accepted mold's persisted order-level planning allowance is exhausted (two p
 - Regression test uses a differently named synthetic archive client and ScriptedProvider; evidence and mold persist, `ask_person` occurs, and no practice reset or release call occurs. Added tests for provider selection without dispatch, invalid option values, and preflight budget/provider requirements.
 - Validation: build, no-emit build, M3–M6 typechecks, main tests **245/245**, relay **21/21**, simulation **9/9 scenarios and 84/84 checks**, focused startup/release tests **12/12**, discovery-only preflight with configured local environment, and `git diff --check` all passed. All commands exited 0. No paid request, live Factory call, graded run, or GitHub operation was made.
 - Remaining limitation: executable capability policy and independent holdout configuration are still required to build, examine, activate, or release an unfamiliar client. No generic production release support is claimed.
+
+## Sandbox image, release issues, Git remote and evidence export (2026-12-22)
+
+These are code and local-check claims only. No graded run, no Sim Hours image digest, no real issue and no real sandbox push is claimed.
+
+| Claim | Backing file |
+| --- | --- |
+| A container image builds and its entrypoint serves the front door on `$PORT` | `Dockerfile`, `.dockerignore`; probed locally with `docker build`, `docker run` and `GET /health` = 200, health status `healthy`, `git --version` = 2.39.5 inside the image |
+| Each verified GitHub publication opens one release issue and the commit names the issue and the run | `src/publishing/github-client.ts` (`issue`), `src/publishing/publisher.ts` (`recordIssue`), `src/publishing/git-client.ts` (commit message); `tests/publishing.test.ts` G1b |
+| Each examined release is pushed as one commit to `<SIMHOURS_GIT_REMOTE>/<product>.git`, and the release record keeps the URL and commit | `src/publishing/sandbox-remote.ts`, `src/core/production-workflow.ts` (`git_published` step), `src/core/production-runtime.ts` (`gitRemote` option); `tests/publishing.test.ts` G1c |
+| One run's conversations, molds, deliveries and cost tables can be exported into the repository | `src/evidence/export.ts`, `src/evidence/cli.ts` (`npm run evidence:export`), `tests/evidence.test.ts` |
+| An unknown client is built without a trusted profile; preflight no longer blocks it | `src/core/autonomous-profile.ts`, `integration/preflight.ts`; `npm run integration:preflight` reports `"ok": true` with a warning |
+
+Known limits of these claims:
+
+- The Git remote is an assumption about the sandbox: a base URL with one `<product>.git` repository under it. It has not been tested against Sim Hours.
+- The image was built and probed on this machine only. No `linux/amd64` cross-build, registry push or digest is recorded.
+- Issue creation is tested against the mock GitHub transport only.
+- `conversations/`, `molds/` and `deliveries/` stay empty until a run produces data. The export tool does not invent records.
+- Cost per delivery is an average: run total cost divided by delivery count, and only when every call reported a cost.

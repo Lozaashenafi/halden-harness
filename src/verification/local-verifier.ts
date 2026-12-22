@@ -11,9 +11,11 @@ import type { Mold } from "../mold/schema.js";
 export type Case = {
   id: string;
   input: DeliverInput;
-  status: string;
+  /** Omitted by a derived autonomous case: the outcome is not predicted. */
+  status?: string;
   summary?: string;
-  calls: [string, Record<string, unknown>][];
+  /** Omitted by a derived autonomous case: the calls are not predicted. */
+  calls?: [string, Record<string, unknown>][];
   state: Record<string, unknown>;
   approve?: "approved" | "rejected";
   fail?: boolean;
@@ -25,6 +27,8 @@ export type LocalProfile = {
   policy: Policy;
   cases: (m: Mold) => Case[];
   fake: () => Call;
+  /** Host-derived contracts: smoke cases only, no operator-authored coverage. */
+  autonomous?: boolean;
 };
 export async function verify(
   code: Code,
@@ -59,7 +63,7 @@ export async function verify(
       fail = !!c.fail;
       calls.length = 0;
       const result = await engine.deliver(code.m.version, c.input);
-      assert.equal(result.status, c.status);
+      if (c.status !== undefined) assert.equal(result.status, c.status);
       if (c.summary) assert.equal(result.summary, c.summary);
       const job = engine.db.jobs[hash(c.input.request_id)];
       if (c.approve) {
@@ -72,7 +76,7 @@ export async function verify(
         assert.equal(job.status, c.approve === "approved" ? "handled" : "rejected");
       }
       assert.deepEqual(await engine.deliver(code.m.version, c.input), result);
-      assert.deepEqual(calls, c.calls);
+      if (c.calls) assert.deepEqual(calls, c.calls);
       const state = job ? engine.db.subjects[hash(job.subject)] : undefined;
       for (const [k, v] of Object.entries(c.state)) assert.deepEqual(state?.[k], v);
       const steps =
@@ -93,7 +97,7 @@ export async function verify(
         cases: cases.filter((c) => c.steps.includes(s.id)).map((c) => c.id),
       })),
     );
-    assert.ok(trace.every((t) => t.cases.length));
+    assert.ok(local.autonomous || trace.every((t) => t.cases.length));
     return {
       trace,
       report: { kind: "local development", independent: false, passed: true, cases },

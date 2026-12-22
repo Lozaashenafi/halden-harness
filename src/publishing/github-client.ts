@@ -113,6 +113,25 @@ export class GitHubClient {
     if (result.status !== 201) throw Error("GitHub creation not confirmed");
     return this.validate(d, result.value);
   }
+  /**
+   * One issue per release, created by the harness. A repeated call returns the
+   * existing issue number, so a retried publication does not open a second one.
+   */
+  async issue(d: Destination, title: string, body: string): Promise<number> {
+    const clean = z.string().trim().min(1).max(200).parse(title);
+    const text = z.string().max(4000).parse(body);
+    const listed = await this.request(this.route(d) + "/issues?state=all&per_page=100");
+    if (listed.status !== 404)
+      for (const entry of z
+        .array(z.object({ number: z.number().int().positive().safe(), title: z.string() }).passthrough())
+        .parse(listed.value))
+        if (entry.title === clean) return entry.number;
+    const created = await this.request(this.route(d) + "/issues", { title: clean, body: text });
+    if (created.status !== 201) throw Error("GitHub issue creation not confirmed");
+    return z
+      .object({ number: z.number().int().positive().safe(), title: z.string() })
+      .parse(created.value).number;
+  }
   async head(d: Destination) {
     const result = await this.request(this.route(d) + "/git/ref/heads/" + branch.parse(d.branch));
     if (result.status === 404) return null;

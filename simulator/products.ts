@@ -406,7 +406,7 @@ export async function fixture(
           ? "I1"
           : "S1";
   }
-  const effects: Case["calls"] = [];
+  const effects: NonNullable<Case["calls"]> = [];
   const faults = { invalid: false, lost: false };
   function fake(live = false): Call {
     const seen = new Map<string, unknown>(),

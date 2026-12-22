@@ -88,7 +88,15 @@ function isTransientRelayFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   if (/unauthori[sz]ed|forbidden|invalid (?:relay )?(?:key|credential)|authentication failed|unsupported tool|invalid arguments/i.test(message))
     return false;
-  return /server is busy|service_unavailable|temporarily unavailable|\bHTTP\s*(?:429|502|503|504)\b|\b(?:429|502|503|504)\b|Relay operation failed: endpoint_inbox_next/i.test(message);
+  // The Sim Hours host and the local network can drop or stall a request.
+  // Those failures are retried; the worker keeps polling.
+  if (
+    /fetch failed|network|socket hang up|other side closed|terminated|aborted|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|UND_ERR|session (?:not found|expired|terminated)|not initialized|not connected/i.test(
+      message,
+    )
+  )
+    return true;
+  return /server is busy|service_unavailable|temporarily unavailable|\bHTTP\s*(?:408|429|500|502|503|504)\b|\b(?:408|429|500|502|503|504)\b|Relay operation failed: endpoint_inbox_next/i.test(message);
 }
 
 export class RelayWorker {
@@ -376,6 +384,15 @@ export class RelayWorker {
         this.retryCount += 1;
         if (this.options.onError) this.options.onError(error);
         const transient = isTransientRelayFailure(error);
+        if (transient) {
+          // A stale session cannot be reused. Rebuild it before the next poll.
+          try {
+            await (this.client as { reset?: () => Promise<void> }).reset?.();
+            await this.client.connect();
+          } catch {
+            // The next poll retries the connection.
+          }
+        }
         if (this.retryCount > maxRetries && !transient) {
           this.running = false;
           await Promise.allSettled(this.tasks);

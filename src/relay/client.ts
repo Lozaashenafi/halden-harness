@@ -84,6 +84,17 @@ function extractItem(payload: any): RelayItem | null {
   }
 }
 
+const relayRequestTimeoutMs = 120_000;
+
+function withTimeout(base: typeof fetch): typeof fetch {
+  return (input: any, init?: any) => {
+    const signals = [init?.signal, AbortSignal.timeout(relayRequestTimeoutMs)].filter(
+      (signal): signal is AbortSignal => !!signal,
+    );
+    return base(input, { ...init, signal: AbortSignal.any(signals) });
+  };
+}
+
 export class RelayMcpClient {
   private readonly options: RelayClientOptions;
   private config: RelayConfig;
@@ -98,10 +109,15 @@ export class RelayMcpClient {
   }
 
   async connect(): Promise<any> {
-    if (this.client) {
+    const injected = this.options.client ?? this.options.mcpClient;
+    if (injected) {
+      this.client = injected;
       this.connected = true;
       return this.client;
     }
+    if (this.client && this.connected) return this.client;
+    // A client whose connect failed cannot be reused; build a fresh session.
+    if (this.client) await this.reset();
 
     const url = new URL(this.config.relayUrl || this.config.url);
     const headers = {
@@ -111,7 +127,7 @@ export class RelayMcpClient {
 
     this.transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers },
-      fetch: this.options.fetch,
+      fetch: withTimeout(this.options.fetch ?? fetch),
     });
 
     this.client = new Client(
@@ -135,6 +151,26 @@ export class RelayMcpClient {
       await this.transport?.close?.();
     } catch {
       // Ignore close errors during shutdown.
+    }
+  }
+
+  // Drop a broken session so the next connect builds a fresh transport.
+  async reset(): Promise<void> {
+    if (this.options.client ?? this.options.mcpClient) return;
+    const client = this.client;
+    const transport = this.transport;
+    this.client = undefined;
+    this.transport = undefined;
+    this.connected = false;
+    try {
+      await client?.close?.();
+    } catch {
+      // Ignore close errors during a reconnect.
+    }
+    try {
+      await transport?.close?.();
+    } catch {
+      // Ignore close errors during a reconnect.
     }
   }
 

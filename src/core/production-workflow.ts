@@ -6,12 +6,17 @@ import { sanitizer } from "../discovery/conversation-store.js";
 import { ModelFailure } from "../models/provider.js";
 import type { Mold } from "../mold/schema.js";
 import { TemporaryFailure } from "./world-client.js";
+import { pushReleaseToRemote } from "../publishing/sandbox-remote.js";
 import fs from "node:fs";
 import path from "node:path";
 
 import type { OrderInput, OrderProcessor, OrderProcessorContext } from "../types/order.js";
 import type { WorldBuildCompleteResult, WorldChangeLiveResult, WorldView } from "../types/world.js";
-import { WorldClient, WorldToolError } from "./world-client.js";
+import { normalizeWorldView, WorldClient, WorldToolError } from "./world-client.js";
+import {
+  deriveAutonomousExamination,
+  deriveAutonomousProfile,
+} from "./autonomous-profile.js";
 import {
   LiveProductStore,
   createBasePolicy,
@@ -59,6 +64,12 @@ type ProductionOrderProcessorOptions = {
   allowInsecureLocalWorld?: boolean;
   requireTrustedProfile?: boolean;
   allowDiscoveryOnlyWithoutProfile?: boolean;
+  /** Derive the executable contracts from the discovered mold when no operator profile exists. */
+  autonomousBuild?: boolean;
+  /** Publish the derived profile so the host can serve its released version. */
+  onAutonomousProfile?: (local: LocalProfile) => void;
+  /** Sandbox Git remote base URL (SIMHOURS_GIT_REMOTE). Each product is one repository under it. */
+  gitRemote?: string;
   signal?: AbortSignal;
 };
 
@@ -222,10 +233,15 @@ function releaseRecord(product_id: string, version: string) {
   };
 }
 
-function genericReleaseRecord(product_id: string, version: string) {
+function genericReleaseRecord(
+  product_id: string,
+  version: string,
+  remote?: { repoUrl: string; commit: string },
+) {
   return {
     product_id,
     version,
+    ...(remote ? { repo_url: remote.repoUrl, commit_sha: remote.commit } : {}),
     notes: "Validated executable application; local development verification and configured local holdout passed. External independent examination and hosting are not claimed.",
   };
 }
@@ -271,20 +287,22 @@ export function createProductionOrderProcessor(
     const halden =
       order.client_name.trim() === "Halden Trail" && process.env.HALDEN_COMPAT !== "off";
     const generic = !halden || !!options.discovery || process.env.DISCOVERY_MODE === "model";
-    // Do not dispatch a model request for an unfamiliar client when the host
-    // lacks its trusted executable/capability profile. A mold that cannot be
-    // safely built or released is not a useful production result. Explicitly
-    // injected providers remain available to deterministic local workflows.
+    // An unfamiliar client is built autonomously: the host derives its
+    // executable contracts from the discovered mold, so no operator profile is
+    // required. Explicitly injected providers remain available to deterministic
+    // local workflows, and an operator profile still takes precedence.
+    const autonomous = !halden && !options.local && options.autonomousBuild;
     if (
       !halden &&
       !options.local &&
+      !autonomous &&
       options.requireTrustedProfile &&
       !options.allowDiscoveryOnlyWithoutProfile
     )
       throw Error("Generic production build blocked: trusted implementation profile is required.");
     if (!halden && !options.discovery?.provider)
       throw Error(
-        options.local
+        options.local || autonomous
           ? "Generic production build blocked: a configured model provider is required."
           : "Generic production build blocked: trusted implementation profile and configured model provider are required.",
       );
@@ -329,13 +347,16 @@ export function createProductionOrderProcessor(
       }
       workflow.markStep(order.order_id, "discovery");
       if (!halden) {
-        if (!options.local && !options.allowDiscoveryOnlyWithoutProfile)
+        if (!options.local && !autonomous && !options.allowDiscoveryOnlyWithoutProfile)
           throw Error("Generic production build blocked: trusted implementation profile is required.");
-        if (!options.local)
+        if (!options.local && !autonomous)
           throw Error(
             "Discovery-only mode completed: discovery evidence and mold were saved; trusted implementation policy and examiner are required before executable planning, build, activation, or release.",
           );
-        await build(options.storageDir, order, result, options.local, {
+        const local =
+          options.local ?? deriveAutonomousProfile(result, order.world.mcp_url);
+        if (!options.local) options.onAutonomousProfile?.(local);
+        await build(options.storageDir, order, result, local, {
           ...options.discovery,
           signal: AbortSignal.any(
             [options.signal, options.discovery?.signal].filter((s): s is AbortSignal => !!s),
@@ -344,8 +365,6 @@ export function createProductionOrderProcessor(
         });
         if (!options.factoryRelease)
           throw Error(`Locally verified candidate ${result.version}. External deployment unavailable.`);
-        if (!options.examination)
-          throw Error("Generic Factory release blocked because no trusted holdout examiner is configured.");
         await releaseGenericCandidate(
           options.storageDir,
           order,
@@ -353,9 +372,10 @@ export function createProductionOrderProcessor(
           updateStatus,
           factory,
           workflow,
-          options.local,
+          local,
           options.examination,
           options.signal,
+          options.gitRemote,
         );
         return;
       }
@@ -380,12 +400,15 @@ async function releaseGenericCandidate(
   factory: WorldClient,
   workflow: ProductionWorkflowStore,
   local: LocalProfile,
-  examination: ExaminationConfig,
+  configuredExamination: ExaminationConfig | undefined,
   signal?: AbortSignal,
+  gitRemote?: string,
 ) {
   const expires = Date.parse(order.world.expires_at);
   const valid = () => !signal?.aborted && Number.isFinite(expires) && Date.now() < expires;
   const artifacts = new Artifacts(storageDir, order, local);
+  const examination =
+    configuredExamination ?? deriveAutonomousExamination((version) => artifacts.load(version));
   const gate = new ReleaseGate(artifacts, examination, valid, Date.now, expires);
   updateStatus({ state: "testing", stage: "evaluate", note: "Running independent local holdout examination." });
   if (!workflow.hasStep(order.order_id, "holdout_examined")) {
@@ -409,6 +432,36 @@ async function releaseGenericCandidate(
     if (!report.assessment.passed || report.assessment.safetyFailure)
       throw Error("Persisted holdout examination is no longer valid.");
     gate.qualify(mold.version);
+  }
+  // The sandbox gives one plain Git remote and no GitHub API. Each release is
+  // pushed there before the world is told the build is complete, so the commit
+  // in the release record is the commit the remote holds.
+  let remote: { repoUrl: string; commit: string } | undefined;
+  if (gitRemote) {
+    const saved = workflow.get(order.order_id).release;
+    if (workflow.hasStep(order.order_id, "git_published") && saved?.repo_url && saved.commit_sha)
+      remote = { repoUrl: saved.repo_url, commit: saved.commit_sha };
+    else {
+      if (!valid()) throw Error("Run expired before the Git push.");
+      updateStatus({
+        state: "deploying",
+        stage: "deploy",
+        note: `Pushing examined version ${mold.version} to the product Git remote.`,
+      });
+      remote = await pushReleaseToRemote({
+        artifacts,
+        gate,
+        version: mold.version,
+        remoteBase: gitRemote,
+        token: process.env.SIMHOURS_GIT_TOKEN?.trim() || undefined,
+        valid,
+      });
+      workflow.markStep(order.order_id, "git_published", {
+        product_id: mold.productId,
+        version: mold.version,
+        release: genericReleaseRecord(mold.productId, mold.version, remote),
+      });
+    }
   }
   if (!valid()) throw Error("Run expired before Factory release.");
 
@@ -445,7 +498,7 @@ async function releaseGenericCandidate(
       workflow.markStep(order.order_id, "change_live_reported", {
         product_id: mold.productId,
         version: mold.version,
-        release: genericReleaseRecord(mold.productId, mold.version),
+        release: genericReleaseRecord(mold.productId, mold.version, remote),
       });
     }
     if (artifacts.active() !== mold.version)
@@ -463,13 +516,13 @@ async function releaseGenericCandidate(
       if (!valid()) throw Error("Run expired before Factory build completion.");
       const result = await factory.call<WorldBuildCompleteResult>("mark_build_complete", {
         order_id: order.order_id,
-        release: genericReleaseRecord(mold.productId, mold.version),
+        release: genericReleaseRecord(mold.productId, mold.version, remote),
       });
       assertBuildComplete(result, order.order_id, mold.productId, mold.version);
       workflow.markStep(order.order_id, "build_complete", {
         product_id: mold.productId,
         version: mold.version,
-        release: genericReleaseRecord(mold.productId, mold.version),
+        release: genericReleaseRecord(mold.productId, mold.version, remote),
       });
     }
   }
@@ -495,7 +548,7 @@ async function legacyHaldenInterview(
   let view = progress.view;
 
   if (!workflow.hasStep(order.order_id, "view")) {
-    view = sanitizer(order)(await factory.view<WorldView>()) as WorldView;
+    view = normalizeWorldView(sanitizer(order)(await factory.view<WorldView>())) as WorldView;
     if (!Array.isArray(view.people)) throw new Error("Invalid world view");
     progress = workflow.markStep(order.order_id, "view", { view });
   }

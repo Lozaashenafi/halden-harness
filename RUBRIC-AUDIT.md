@@ -23,7 +23,7 @@ Audit date: 2026-12-20. Rubric source: the local official `docs/TRP2 Week 2 Fina
 | Discovery and molds | Mold decisions, defaults and contradictions | PARTIAL | Synthetic `mold.json` contains completeness and decision records. Actual Claude reports contain no executable-approved mold lineage. |
 | Discovery and molds | Rule-to-plan-to-check traceability | PARTIAL | Synthetic `traceability.json`; actual Claude candidate failed before executable version. |
 | Build and traceability | Actual product repository | PARTIAL | Remote repository exists and package fingerprint matches saved authorization: `ledger/github-publication-check.json`. The summary remains `candidate_packaged`; no publisher journal was retained at the recorded path. |
-| Build and traceability | Issue creation and issue/run linkage | MISSING | GitHub issues endpoint returned 403; publisher source has no issue operation. |
+| Build and traceability | Issue creation and issue/run linkage | PARTIAL | Was missing on 2026-12-20 (no issue operation in the publisher). Since 2026-12-22 the publisher opens one issue per release and the commit names it and the run. Covered by `tests/publishing.test.ts` G1b. No real issue exists yet. |
 | Build and traceability | Commits identify harness/operator, issue and run | PARTIAL | Remote commit message contains product version and `library-run`, but no issue reference or independently verified harness identity. |
 | Build and traceability | Actual routing decisions and run IDs | PARTIAL | Failed attempts and their run IDs are summarized in `ledger/integration-attempts.json`; the latest pointer is stale `in_progress`, and no completed candidate route exists. |
 | Build and traceability | Accurate release time and lineage | PARTIAL | Actual commit timestamp and version binding are observed; a durable local `remote_verified` receipt was not retained; no subsequent version lineage. |
@@ -32,12 +32,12 @@ Audit date: 2026-12-20. Rubric source: the local official `docs/TRP2 Week 2 Fina
 | Checks and gate | Gate decisions and rule coverage | PARTIAL | Local eligibility/report artifacts and tests exist; no eligible real-Claude candidate for the target run. |
 | Checks and gate | Failure records and release blocking | PARTIAL | Synthetic rejected-candidate artifacts and failed real-model ledger exist; no target candidate reached release gate. |
 | Deployment and traffic | Version routing and idempotency | PARTIAL | Shared runtime implementation and local regression tests exist. |
-| Deployment and traffic | Actual deployed endpoint/traffic | MISSING | No deployment or graded endpoint traffic evidence. GitHub publication is not deployment. |
+| Deployment and traffic | Actual deployed endpoint/traffic | PARTIAL | Was missing on 2026-12-20. Since 2026-12-22 `Dockerfile` builds an image whose entrypoint serves the front door on `$PORT`, and each release is pushed to `SIMHOURS_GIT_REMOTE`. A local build and `/health` probe pass. No graded traffic exists. |
 | Deployment and traffic | `deliveries/` with request, served version, status and time | MISSING | `deliveries/README.md` explains why mixed ignored local records do not qualify. |
 | Deployment and traffic | Safe in-flight version switch | PARTIAL | Local version binding and recovery are tested; no production cutover or live in-flight delivery evidence. |
 | Routing and cost | Provider/model routing records | PARTIAL | Model selection and dispatch counts are recorded in sanitized integration report ledger. |
 | Routing and cost | Reservations versus actual cost distinguished | PASS | `RESULTS.md` calls reservations ceilings and leaves unavailable Claude cost null. |
-| Routing and cost | Complete tokens/cost/time per stage/change/delivery | MISSING | Reports lack a normalized token table and no successful application delivery was measured. |
+| Routing and cost | Complete tokens/cost/time per stage/change/delivery | PARTIAL | Was missing on 2026-12-20. Since 2026-12-22 `npm run evidence:export` writes the per-stage and per-order cost and token tables and the per-delivery log. No graded run has filled them yet. |
 | Routing and cost | Measured routing effect | MISSING | No matched before/after routing experiment is recorded. |
 | Claims | Claims linked to artifacts | PARTIAL | Current audit adds linked evidence, but historical claims are not all cited per statement. |
 | Claims | Every gap/failure disclosed | PARTIAL | Current audit records current known gaps; some prior milestone claims are time-bound and need contextual reading. |
@@ -45,4 +45,17 @@ Audit date: 2026-12-20. Rubric source: the local official `docs/TRP2 Week 2 Fina
 
 ## Scope of fixes in this audit
 
-The repository now provides tracked evidence entry points, a sanitized attempt ledger, read-only remote publication evidence, a release ledger, design map, result limitations, interview Q&A and two regression checks that prevent the saved audit from promoting failed attempts or confusing publication with deployment. No issue was created, no external record was changed, and no claim of missing graded-run evidence was converted into a pass. Actual assignment issue creation and live deployment remain functionality/evidence gaps.
+The repository now provides tracked evidence entry points, a sanitized attempt ledger, read-only remote publication evidence, a release ledger, design map, result limitations, interview Q&A and two regression checks that prevent the saved audit from promoting failed attempts or confusing publication with deployment. No issue was created, no external record was changed, and no claim of missing graded-run evidence was converted into a pass.
+
+## Update 2026-12-22: built gaps
+
+| Gap named above | What now exists | What is still missing |
+| --- | --- | --- |
+| Deployment image and `$PORT` entrypoint | `Dockerfile` and `.dockerignore`; entrypoint `node dist/index.js` serves `$PORT` with `HOST=0.0.0.0`; git is in the image | A Sim Hours image digest and graded sandbox run |
+| Product Git remote | `src/publishing/sandbox-remote.ts` pushes one commit per release to `SIMHOURS_GIT_REMOTE` and records URL and commit in the release record | A real sandbox remote |
+| Release issues | `GitHubClient.issue` and one issue per release; the release commit names the issue and the run | Real issues in a product repository |
+| Conversations, molds, delivery logs | `npm run evidence:export` writes all three folders, plus `ledger/costs.json` and the `RESULTS.md` cost block | A run that produces them |
+| Cost and token tables | Per stage, per order and average per delivery from saved call records | A graded run with recorded cost |
+| Successful real-model candidate | Nothing new | Still blocked: all logged attempts failed closed; it needs a live run |
+
+None of these rows is a graded result. They are code and local checks.

@@ -35,7 +35,8 @@ export class GitClient {
       !/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$/.test(options.email)
     )
       throw Error("Invalid Git commit identity");
-    if (!!options.localRoot === !!options.token || (options.token && /\s/.test(options.token)))
+    // A token may be absent for an anonymous remote; both at once is ambiguous.
+    if ((options.localRoot && options.token) || (options.token && /\s/.test(options.token)))
       throw Error("Select one Git transport");
     this.#token = options.token;
     this.options = { ...options, token: undefined };
@@ -51,6 +52,55 @@ export class GitClient {
   }
   private checkTarget(target: GitTarget) {
     if (!this.#targets.has(target)) throw Error("Untrusted Git destination");
+  }
+  /**
+   * Sim Hours sandbox transport: a plain Git remote base URL from
+   * SIMHOURS_GIT_REMOTE, with no GitHub API in front of it.
+   */
+  remoteTarget(url: string, token?: string): GitTarget {
+    if (this.options.localRoot) {
+      const root = fs.realpathSync(this.options.localRoot);
+      const bare = path.resolve(url);
+      if (bare === root || !bare.startsWith(root + path.sep))
+        throw Error("Untrusted Git destination");
+      if (fs.realpathSync(bare) !== bare || !fs.lstatSync(path.join(bare, "HEAD")).isFile())
+        throw Error("Unsafe local Git repository");
+      return this.register({ url: bare, env: {} });
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw Error("Untrusted Git destination");
+    }
+    if (parsed.username || parsed.password || parsed.hash || parsed.search)
+      throw Error("Untrusted Git destination");
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+      throw Error("Untrusted Git destination");
+    const env: Record<string, string> = {};
+    if (token) {
+      env.GIT_CONFIG_COUNT = "1";
+      env.GIT_CONFIG_KEY_0 = "http." + parsed.origin + ".extraHeader";
+      env.GIT_CONFIG_VALUE_0 =
+        "Authorization: Basic " + Buffer.from("x-access-token:" + token).toString("base64");
+    }
+    return this.register({ url: parsed.href, env });
+  }
+  /** Current commit of a branch on a plain remote, or null when it is empty. */
+  async remoteHead(target: GitTarget, branchName: string): Promise<string | null> {
+    this.checkTarget(target);
+    const ref = "refs/heads/" + branch.parse(branchName);
+    const out = await this.git(
+      process.cwd(),
+      ["ls-remote", "--heads", target.url, ref],
+      target.env,
+      target.url,
+    );
+    const line = out.split("\n").map((l) => l.trim()).filter(Boolean)[0];
+    if (!line) return null;
+    const [sha, name] = line.split("\t");
+    if (name !== ref) throw Error("Remote branch mismatch");
+    return oid.parse(sha);
   }
   target(repo: Repository): GitTarget {
     if (this.options.localRoot) {
@@ -76,7 +126,12 @@ export class GitClient {
       },
     });
   }
-  private async git(cwd: string, args: string[], env: Record<string, string> = {}) {
+  private async git(
+    cwd: string,
+    args: string[],
+    env: Record<string, string> = {},
+    remoteUrl?: string,
+  ) {
     try {
       return (
         await exec(
@@ -91,7 +146,11 @@ export class GitClient {
             "-c",
             "protocol.allow=never",
             "-c",
-            this.options.localRoot ? "protocol.file.allow=always" : "protocol.https.allow=always",
+            this.options.localRoot
+              ? "protocol.file.allow=always"
+              : remoteUrl?.startsWith("http:")
+                ? "protocol.http.allow=always"
+                : "protocol.https.allow=always",
             ...args,
           ],
           {
@@ -122,6 +181,7 @@ export class GitClient {
     created: string,
     known: readonly string[] = [],
     valid: () => void = () => {},
+    issue?: number,
   ) {
     this.checkTarget(target);
     const ref = "refs/heads/" + branch.parse(branchName);
@@ -153,7 +213,7 @@ export class GitClient {
     if (previous) {
       oid.parse(previous);
       valid();
-      await this.git(cwd, ["fetch", "--no-tags", target.url, ref], target.env);
+      await this.git(cwd, ["fetch", "--no-tags", target.url, ref], target.env, target.url);
       if ((await this.git(cwd, ["rev-parse", "FETCH_HEAD"])).trim() !== previous)
         throw Error("Remote parent changed");
     }
@@ -180,7 +240,9 @@ export class GitClient {
             tree,
             ...(previous ? ["-p", previous] : []),
             "-m",
-            "Publish verified product " + project.manifest.binding.version,
+            "Publish verified product " +
+              project.manifest.binding.version +
+              (issue ? " for issue #" + issue : ""),
             "-m",
             "Run " + project.manifest.binding.run.replace(/[^a-zA-Z0-9_-]/g, "_"),
           ],
@@ -222,6 +284,7 @@ export class GitClient {
         VERIFIED_PUSH_REF: ref,
         VERIFIED_PUSH_PREVIOUS: previous ?? "0".repeat(40),
       },
+      target.url,
     );
   }
 }

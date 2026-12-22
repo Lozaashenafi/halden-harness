@@ -2,6 +2,45 @@
 
 M6 adds a real Anthropic Claude provider, a separate Gemini external MCP test client and an explicitly authorized real GitHub publication path behind the existing M5 publisher. All M1–M5 behavior remains in place. Automated tests use mocked model and GitHub responses and local loopback services. No paid model call and no real GitHub mutation occurs by default.
 
+## Sandbox container and evidence export
+
+The code submission needs a container image, a Git remote for product repositories, release issues, checked-in conversations and molds, and cost tables. This checkout now has code for each.
+
+Build and run the image locally:
+
+```sh
+docker build -t halden-harness:sandbox .
+docker run --rm -p 8080:8080 \
+  -e PORT=8080 -e REGISTRATION_SECRET=whsec_<base64-signing-key> \
+  -e SIMHOURS_MODEL_OPENAI_BASE_URL=<url> -e SIMHOURS_MODEL_API_KEY=<key> \
+  -e SIMHOURS_BUDGET_USD=5.00 -e MODEL_ID=<model> \
+  -e SIMHOURS_GIT_REMOTE=<git base url> -e SIMHOURS_WORKDIR=/app/workdir \
+  halden-harness:sandbox
+```
+
+The entrypoint is `node dist/index.js`. The front door listens on `$PORT` and `HOST=0.0.0.0`, so the sandbox can reach `/health` and `/mcp`. Working files default to the `/app/workdir` volume.
+
+| Setting | Use |
+| --- | --- |
+| `PORT`, `HOST` | Front door address. `HOST` defaults to `0.0.0.0` in the image. |
+| `REGISTRATION_SECRET` | Sim Hours signing secret, shown once at registration as `whsec_...`. |
+| `SIMHOURS_MODEL_OPENAI_BASE_URL`, `SIMHOURS_MODEL_API_KEY`, `MODEL_ID` | Model service and model name. In sandbox mode the harness reads only these, never your personal keys. |
+| `SIMHOURS_BUDGET_USD` | Model budget for the sandbox run. |
+| `SIMHOURS_GIT_REMOTE` | Base URL of the sandbox Git service. Each product is pushed to `<base>/<product>.git`, one commit per release. |
+| `SIMHOURS_GIT_TOKEN` | Optional token for that Git service. |
+| `SIMHOURS_WORKDIR` | Working directory for run state. Defaults to `/app/workdir` in the image. |
+
+Each verified GitHub publication also opens one release issue in the product repository, and the release commit names that issue and the run. Without a trusted profile the harness still builds an unknown client: it derives the policy, delivery contracts and examiner from the discovered mold, and the release gate must still pass.
+
+After a run, copy its evidence into the repository folders:
+
+```sh
+npm run evidence:export                       # latest run under data/orders/runtime-v1
+npm run evidence:export -- <run-directory>    # a named run
+```
+
+This writes `conversations/<run>/<product>/<order>.json`, `molds/<run>/<product>/<version>.json`, `deliveries/<run>.json`, `ledger/costs.json`, and the generated cost block in `RESULTS.md`. Cost figures come only from saved model call records, so a table appears only after a run that made model calls.
+
 ## Assignment evidence and grading readiness
 
 The official code rubric calls for `DESIGN.md`, a ledger, `conversations/`, `deliveries/`, `RELEASES.md`, `RESULTS.md`, `CLAIMS.md`, product repositories, and traceable checks. This checkout now has those evidence entry points, but several explicitly record missing graded-run artifacts. Read [DESIGN.md](DESIGN.md), [RESULTS.md](RESULTS.md), [RELEASES.md](RELEASES.md), [the sanitized ledger](ledger/README.md), [conversation evidence](conversations/README.md), [mold index](molds/README.md), [delivery evidence](deliveries/README.md), and [interview preparation](INTERVIEW_QA.md).
@@ -97,7 +136,7 @@ The resume command revalidates/signs the exact stored package and requires an in
 - Unknown client domains still require independently authored trusted capability contracts, policies and holdout fixtures. The harness does not perform unrestricted software generation and adds no client-specific logic to the interpreter.
 - Automated M6 tests use mocked Anthropic, Gemini and OpenRouter responses and mocked GitHub REST responses with real local MCP, Git and loopback fixtures. The combined spend-ledger tests use temporary storage and do not dispatch requests.
 - Automated tests use mocked Anthropic/OpenRouter APIs and local signed MCP calls. Any actual Claude or OpenRouter requests and real GitHub operations are recorded in the current handover; they are not inferred from a passing local suite.
-- External certification, deployment, issue/registry evidence and official Sim Hours attempts remain separate and unsupported.
+- External certification and a graded Sim Hours sandbox run remain unsupported. The image, the sandbox Git push and release issues exist in code and in local checks; none has run against Sim Hours yet.
 - Credentials stay in `.env` or operator-local key files outside the repository. Never commit them or place them in generated packages or reports.
 
 ## Run M5 locally
@@ -375,7 +414,7 @@ The initial version is available before `mark_build_complete`. During changes, e
 
 ## Generic Factory release profile
 
-The HTTP and relay entry points resolve trusted host policy and the configured model provider before opening their listeners. A profile is mandatory for generic Factory builds/releases; when a profile is present, startup validates the one selected model provider and passes it into discovery and implementation planning. Provider construction performs no network request. There is no paid-provider fallback. An invalid provider configuration stops startup instead of accepting an order and failing during its background build.
+The HTTP and relay entry points resolve trusted host policy and the configured model provider before opening their listeners. An operator profile is optional. When a profile is present, startup validates the one selected model provider and passes it into discovery and implementation planning. When it is absent, an unfamiliar client is built autonomously, as the reference harness does: the host derives its executable contracts and examiner from the discovered mold. Provider construction performs no network request. There is no paid-provider fallback. An invalid provider configuration stops startup instead of accepting an order and failing during its background build.
 
 ```sh
 export SIMHOURS_TRUSTED_PROFILE=/absolute/path/to/operator-reviewed-profile.mjs
@@ -385,9 +424,11 @@ npm run relay:start
 npm start
 ```
 
-The module must export a default object `{ local, examination }`. `local` supplies trusted capability schemas, authorization guard, local fake service and development cases; `local.trustedWorldOrigins` lists exact HTTPS origins that may be used by Factory-issued worlds. `examination` supplies the separately authored holdout suite and fictional oracle services. This is host configuration executed by the relay process. Never generate or load it from a model proposal, mold, or product package. If it is absent or invalid, Halden compatibility remains available and generic Factory release fails closed.
+The module must export a default object `{ local, examination }`. `local` supplies trusted capability schemas, authorization guard, local fake service and development cases; `local.trustedWorldOrigins` lists exact HTTPS origins that may be used by Factory-issued worlds. `examination` supplies the separately authored holdout suite and fictional oracle services. This is host configuration executed by the relay process. Never generate or load it from a model proposal, mold, or product package. If it is absent or invalid, Halden compatibility remains available and an unknown client is built autonomously from its discovered mold; the derived examination must still pass before release.
 
-For an unfamiliar client, an operator may deliberately enable discovery without that profile by setting `SIMHOURS_DISCOVERY_ONLY=true`. Startup then requires a selected and budgeted model provider. The harness can ask the client's people, persist the conversation, and compile/save an evidence-backed mold. It stops immediately after discovery: it cannot plan executable behavior, run development verification, examine, activate, or release. This mode is useful for collecting requirements; it is not a way to complete a Sim Hours run and may spend the configured discovery budget. Turn it off by unsetting it or setting it to `false`. With a valid trusted profile present, normal profile-gated behavior applies.
+Without a profile, the host derives the policy from the discovered mold: app-scope service schemas become capabilities, delivery kinds become delivery contracts, confirmed rule labels become requirements, and approvals, schedules, exceptions and escalations map onto the discovered services and rule labels. The same derivation supplies smoke development cases and one holdout case per executable flow. If a mold cannot satisfy the contract invariants, the order fails with a precise reason instead of a silent build, and release still requires the derived examination to pass. This path is weaker than an operator profile: it has no trusted business key, so plans cannot claim business-level deduplication, and its examiner is derived from the plan rather than authored separately.
+
+An operator may instead stop after discovery by setting `SIMHOURS_DISCOVERY_ONLY=true`. Startup then requires a selected and budgeted model provider. The harness can ask the client's people, persist the conversation, and compile/save an evidence-backed mold. It stops immediately after discovery: it cannot plan executable behavior, run development verification, examine, activate, or release. This mode is useful for collecting requirements and may spend the configured discovery budget. Turn it off by unsetting it or setting it to `false`. With a valid trusted profile present, normal profile-gated behavior applies.
 
 ```sh
 SIMHOURS_DISCOVERY_ONLY=true npm run integration:preflight
@@ -396,9 +437,9 @@ SIMHOURS_DISCOVERY_ONLY=true npm run relay:start
 
 With this profile, unfamiliar orders use the existing evidence-backed discovery and planner, deterministic builder, local development verifier, and M4 holdout gate. The processor then resets Factory practice state and calls the contract-v1 release operation: `mark_build_complete` for a new product or `report_change_live` for a change. The candidate is activated only after its holdout is release eligible; an existing version remains active while a change is reported, and an uncertain report blocks later changes for reconciliation. Delivered generic products use the activated executable interpreter and trusted capability policy. These Factory operations make a version available within the Factory run; they do not claim external hosting, external independent examination, or production certification. No live contract check is run by the test suite.
 
-The policy must be independently supplied by the host and match actual service schemas returned by the world. Model-proposed scopes, modes or guard decisions are never trusted. No generic production profile is bundled for arbitrary unfamiliar services: the operator must author one from the real contract and separately define its local fake service, development cases and holdout oracle. This prevents made-up capabilities, but means the current Larkspur order cannot safely release until its real service contract is reviewed and represented by a trusted profile. The holdout gate is local synthetic examination, not an external examiner.
+A trusted profile must match the actual service schemas returned by the world, and model-proposed scopes, modes or guard decisions are never trusted. The autonomous derivation keeps the same rule for the evidence: it copies schemas from the discovered mold, and the builder rejects any contract drift against the live tool list. This prevents made-up capabilities, but the derived contracts are host inference, not an operator review. The holdout gate is local synthetic examination, not an external examiner.
 
-When production starts without a profile and discovery-only mode is off, generic orders fail before model dispatch. Their sanitized reason is persisted in the order status. With discovery-only mode on, orders may interview and save a mold, then stop before implementation. Halden compatibility remains available. For local end-to-end verification, the synthetic library profile is run under a different fictional client name; it passes discovery, executable planning, development verification, holdout examination, activation, Factory release calls and delivery through the shared generic runtime. That local fixture uses a scripted provider and does not establish real-model generalization or Larkspur service compatibility.
+When production starts without a profile and discovery-only mode is off, generic orders run the autonomous path. When they stop, their sanitized reason is persisted in the order status. With discovery-only mode on, orders may interview and save a mold, then stop before implementation. Halden compatibility remains available. For local end-to-end verification, the synthetic library profile is run under a different fictional client name; it passes discovery, executable planning, development verification, holdout examination, activation, Factory release calls and delivery through the shared generic runtime. That local fixture uses a scripted provider and does not establish real-model generalization or Larkspur service compatibility.
 
 ## Contract evidence and limits
 

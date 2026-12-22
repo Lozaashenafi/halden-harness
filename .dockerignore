@@ -1,0 +1,15 @@
+node_modules
+dist
+data
+docs
+.env
+*.log
+.git
+.gitignore
+examples
+tests
+integration
+simulator
+conversations
+molds
+deliveries

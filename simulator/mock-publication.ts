@@ -34,6 +34,7 @@ export function mockPublication() {
   const owner = "fictional-studio";
   const issuer = "test-release-operator";
   const repositories = new Map<string, Repository>();
+  const issues = new Map<string, { number: number; title: string; body: string }[]>();
   const requests: { method: string; route: string }[] = [];
   const faults = { loseCreate: false, deny: false, wrongHead: false };
   const credential = "fixture-publishing-credential-" + randomUUID();
@@ -47,6 +48,25 @@ export function mockPublication() {
     requests.push({ method, route });
     if (faults.deny) return Response.json({}, { status: 403 });
     if (route === "/user") return Response.json({ login: owner });
+    const issueRoute = new RegExp(
+      "^/repos/" + owner + "/([a-z0-9_-]+)/issues$",
+    ).exec(route);
+    if (issueRoute && method === "GET") {
+      const repo = repositories.get(issueRoute[1]!);
+      if (!repo) return Response.json({}, { status: 404 });
+      return Response.json(issues.get(repo.name) ?? []);
+    }
+    if (issueRoute && method === "POST") {
+      const repo = repositories.get(issueRoute[1]!);
+      if (!repo) return Response.json({}, { status: 404 });
+      const body = JSON.parse(String(request?.body));
+      const list = issues.get(repo.name) ?? [];
+      if (list.some((entry) => entry.title === body.title)) return Response.json({}, { status: 422 });
+      const created = { number: list.length + 1, title: body.title, body: body.body };
+      list.push(created);
+      issues.set(repo.name, list);
+      return Response.json(created, { status: 201 });
+    }
     if (method === "POST") {
       assert.ok(route === "/orgs/" + owner + "/repos" || route === "/user/repos");
       const body = JSON.parse(String(request?.body));
@@ -108,6 +128,7 @@ export function mockPublication() {
     issuer,
     requests,
     repositories,
+    issues,
     faults,
     repoPath,
     root,

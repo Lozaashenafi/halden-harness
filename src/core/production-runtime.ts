@@ -8,6 +8,7 @@ import { MoldStore } from "../mold/store.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { deriveAutonomousExamination } from "./autonomous-profile.js";
 import { z } from "zod";
 import { OrderManager } from "./order-manager.js";
 import { DeliveryManager } from "./delivery-handler.js";
@@ -155,6 +156,8 @@ export function createProductionRuntime({
   allowInsecureLocalWorld = false,
   requireTrustedProfile = false,
   allowDiscoveryOnlyWithoutProfile = false,
+  autonomousBuild = false,
+  gitRemote = process.env.SIMHOURS_GIT_REMOTE?.trim() || undefined,
 }: {
   storageDir?: string;
   now?: () => number;
@@ -168,6 +171,10 @@ export function createProductionRuntime({
   requireTrustedProfile?: boolean;
   /** Explicit production mode that permits discovery only; build/release remain blocked. */
   allowDiscoveryOnlyWithoutProfile?: boolean;
+  /** Build unknown clients autonomously from the discovered mold. */
+  autonomousBuild?: boolean;
+  /** Sandbox Git remote base URL for product repositories (SIMHOURS_GIT_REMOTE). */
+  gitRemote?: string;
 } = {}) {
   const root = path.join(storageDir, "runtime-v1");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -315,6 +322,11 @@ export function createProductionRuntime({
       allowInsecureLocalWorld,
       requireTrustedProfile,
       allowDiscoveryOnlyWithoutProfile,
+      autonomousBuild,
+      gitRemote,
+      onAutonomousProfile: (derived) => {
+        autonomousLocal = derived;
+      },
       signal: cancel.signal,
     });
     let orders!: OrderManager;
@@ -383,14 +395,19 @@ export function createProductionRuntime({
       resolveWorld: (id) => orders.getWorldForProduct(id),
     });
     let generic: ReturnType<typeof createGeneric> | undefined;
+    // Derived by the order processor once an unfamiliar client's mold exists.
+    let autonomousLocal: LocalProfile | undefined;
     function createGeneric() {
-      if (b.examinationRequired && !examination) throw Error("Examiner configuration required");
+      const profile = local ?? autonomousLocal;
       const original = orders.originalOrder(b.product);
-      if (!original || !local)
-        throw Error("Local implementation unavailable");
-      const artifacts = new Artifacts(dir, original, local);
+      if (!original || !profile) throw Error("Local implementation unavailable");
+      const artifacts = new Artifacts(dir, original, profile);
+      const configured =
+        examination ??
+        (local ? undefined : deriveAutonomousExamination((version) => artifacts.load(version)));
+      if (b.examinationRequired && !configured) throw Error("Examiner configuration required");
       const valid = () => contextForRun(b.run)?.orders === orders && !cancel.signal.aborted;
-      const gate = examination && new ReleaseGate(artifacts, examination, valid, now, b.expires);
+      const gate = configured && new ReleaseGate(artifacts, configured, valid, now, b.expires);
       const engine = artifacts.engine(
         valid,
         gate

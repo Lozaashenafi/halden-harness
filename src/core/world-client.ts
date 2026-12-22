@@ -9,6 +9,61 @@ export const operationDeadline = new AsyncLocalStorage<number>();
  * outages only. It never logs tokens or request payloads.
  */
 
+/**
+ * Accept the documented world view plus common envelope variants. The Factory
+ * contract returns { brief, people, virtual_time, phase }, but some deployments
+ * wrap the payload under data/result/view or name the list differently. This
+ * only relocates an existing people array; it never invents entries.
+ */
+export function normalizeWorldView(raw: unknown): unknown {
+  const isObject = (x: unknown): x is Record<string, unknown> =>
+    !!x && typeof x === "object" && !Array.isArray(x);
+  if (!isObject(raw)) return raw;
+  const alternatives = ["persons", "team", "staff", "personas", "contacts", "people_list"] as const;
+  const hasPeople = (o: Record<string, unknown>) =>
+    Array.isArray(o.people) || alternatives.some((key) => Array.isArray(o[key]));
+  let value: Record<string, unknown> = raw;
+  for (const wrapper of ["data", "result", "view", "run", "world"]) {
+    if (hasPeople(value)) break;
+    const nested = value[wrapper];
+    if (isObject(nested)) value = nested;
+  }
+  if (!Array.isArray(value.people)) {
+    for (const key of alternatives) {
+      if (Array.isArray(value[key])) {
+        value = { ...value, people: value[key] };
+        break;
+      }
+    }
+  }
+  return value;
+}
+
+/**
+ * Reduce an ask_person result to { persona_id, reply }. The live service may
+ * wrap the reply under data and may name the text reply/answer/response.
+ */
+export function normalizeAskReply(raw: unknown): { persona_id?: string; reply?: string } {
+  const isObject = (x: unknown): x is Record<string, unknown> =>
+    !!x && typeof x === "object" && !Array.isArray(x);
+  if (typeof raw === "string") return { reply: raw };
+  if (!isObject(raw)) return {};
+  let value: Record<string, unknown> = raw;
+  if (isObject(value.data)) value = value.data;
+  const reply =
+    typeof value.reply === "string"
+      ? value.reply
+      : typeof value.answer === "string"
+        ? value.answer
+        : typeof value.response === "string"
+          ? value.response
+          : undefined;
+  return {
+    reply,
+    persona_id: typeof value.persona_id === "string" ? value.persona_id : undefined,
+  };
+}
+
 export class WorldToolError extends Error {
   readonly code: string;
 
@@ -123,6 +178,9 @@ function decode(response: JsonRpcResponse, id: number): unknown {
       throw new WorldToolError(result.isError ? "tool_error" : "invalid_tool_result");
     }
   }
+  // Some tools return a bare string reply. Treat it as the result, not an error.
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+    return value;
   if (!value || typeof value !== "object") throw new WorldToolError("invalid_tool_result");
   const record = value as Record<string, unknown>;
   if (result.isError || record.ok === false || record.error) {
@@ -135,8 +193,11 @@ function decode(response: JsonRpcResponse, id: number): unknown {
   if ("ok" in record && typeof record.ok !== "boolean")
     throw new WorldToolError("invalid_envelope");
   if (record.ok === true && "data" in record) {
-    if (!record.data || typeof record.data !== "object") throw new WorldToolError("invalid_data");
-    return record.data;
+    const data = record.data;
+    if (typeof data === "string" || typeof data === "number" || typeof data === "boolean")
+      return data;
+    if (!data || typeof data !== "object") throw new WorldToolError("invalid_data");
+    return data;
   }
   return value;
 }

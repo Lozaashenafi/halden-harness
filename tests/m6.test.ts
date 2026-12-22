@@ -159,6 +159,32 @@ test("M6-03 provider timeout and cancellation stop dispatch", async () => {
   assert.equal(calls, 1);
 });
 
+test("M6-03b a transport failure is retried and other failures are not", async () => {
+  let calls = 0;
+  const flaky = {
+    model: "test",
+    async generate() {
+      calls += 1;
+      if (calls === 1) throw new ModelFailure("transport", "TypeError: fetch failed");
+      return { output: { ok: true } };
+    },
+  };
+  const result = await invoke(flaky as any, { ...request(), timeoutMs: 5000 });
+  assert.deepEqual(result.output, { ok: true });
+  assert.equal(calls, 2);
+
+  let invalidCalls = 0;
+  const invalid = {
+    model: "test",
+    async generate() {
+      invalidCalls += 1;
+      throw new ModelFailure("invalid");
+    },
+  };
+  await assert.rejects(invoke(invalid as any, { ...request(), timeoutMs: 5000 }), /invalid/);
+  assert.equal(invalidCalls, 1);
+});
+
 test("M6-04 missing Anthropic credentials fail closed with no dispatch", async () => {
   assert.throws(() => new Anthropic("", "model", 256), ModelFailure);
   assert.throws(() => anthropicSettings({}), /configuration/);
@@ -918,7 +944,12 @@ test("M6-17 valid authorization binds the exact package and preserves idempotenc
   assert.equal(published.state, "remote_verified");
   const again = await publisher.publish(job.id);
   assert.equal(again.commit, published.commit);
-  assert.equal(mock.requests.filter((request) => request.method === "POST").length, 1);
+  // One repository creation. The release issue is a separate POST.
+  assert.equal(
+    mock.requests.filter((request) => request.method === "POST" && /(?:^\/user\/repos$|\/repos$)/.test(request.route))
+      .length,
+    1,
+  );
   const authorizedAgain = publisher.authorize(signed);
   assert.equal(authorizedAgain.id, job.id);
 });

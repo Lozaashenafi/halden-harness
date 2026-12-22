@@ -7,7 +7,8 @@ import { loadProductionDependencies } from "../core/production-dependencies.js";
 
 async function main(): Promise<void> {
   const config = readRelayConfig();
-  const { trusted, discovery, discoveryOnly } = await loadProductionDependencies();
+  const { trusted, discovery, discoveryOnly, autonomous } =
+    await loadProductionDependencies();
 
   console.log(`${HARNESS_NAME} ${HARNESS_VERSION} relay worker starting.`);
   console.log(`Relay URL: ${config.relayUrl}`);
@@ -16,16 +17,17 @@ async function main(): Promise<void> {
   const runtime = createProductionRuntime({
     local: trusted?.local,
     examination: trusted?.examination,
-    factoryRelease: !!trusted,
+    factoryRelease: !!trusted || autonomous,
     discovery,
     requireTrustedProfile: true,
     allowDiscoveryOnlyWithoutProfile: discoveryOnly,
+    autonomousBuild: autonomous,
   });
   console.log(trusted
     ? "Trusted executable profile and local holdout gate loaded; generic Factory releases are enabled for its trusted contracts."
     : discoveryOnly
       ? "Discovery-only mode enabled: generic orders may collect evidence and save molds; executable builds, examination, activation, and release are blocked."
-      : "No trusted executable profile configured; generic builds/releases are blocked. Halden compatibility remains available.");
+      : "No trusted executable profile configured; unknown clients are built autonomously from the discovered mold. Halden compatibility remains available.");
   console.log(
     "Keep this process running and polling while you click Check health / Check contract in Sim Hours.",
   );

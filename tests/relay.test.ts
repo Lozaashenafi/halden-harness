@@ -709,6 +709,38 @@ test("slow delivery permits health and change while shutdown drains claims", asy
   assert.equal(relay.replied.length, 3);
 });
 
+test("network fetch failures keep the relay worker polling", async () => {
+  const abort = new AbortController();
+  let polls = 0;
+  let errors = 0;
+  let resets = 0;
+  const relayClient = {
+    async reset() { resets += 1; },
+    async connect() {},
+    async inboxNext() {
+      polls += 1;
+      if (polls <= 7) throw new TypeError("fetch failed");
+      abort.abort();
+      return null;
+    },
+    async close() {},
+  } as any;
+  const worker = new RelayWorker({
+    relayUrl: "http://127.0.0.1:1/mcp",
+    relayKey: "local-test",
+    waitSeconds: 0,
+    relayClient,
+    maxRetries: 0,
+    backoffMs: 1,
+    onError: () => { errors += 1; },
+  });
+  await worker.run(abort.signal);
+  assert.equal(polls, 8);
+  assert.equal(errors, 7);
+  assert.equal(resets, 7);
+  assert.equal(worker.isRunning, false);
+});
+
 test("transient Sim Hours server-busy poll retries beyond the ordinary failure limit", async () => {
   const abort = new AbortController();
   let polls = 0;

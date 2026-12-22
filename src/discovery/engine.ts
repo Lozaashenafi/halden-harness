@@ -1,6 +1,11 @@
 import { register, clarify } from "./conflicts.js";
 import { z } from "zod";
-import { operationDeadline, WorldClient } from "../core/world-client.js";
+import {
+  normalizeAskReply,
+  normalizeWorldView,
+  operationDeadline,
+  WorldClient,
+} from "../core/world-client.js";
 import type { OrderInput } from "../types/order.js";
 import { invoke, ModelFailure, requestTimeoutMs, type Provider } from "../models/provider.js";
 import { configuredProvider } from "../models/configured.js";
@@ -183,14 +188,27 @@ export async function discoverAndCompile(
   return operationDeadline.run(deadline, async () => {
     check();
     opts.progress?.("Reading the client brief and service schemas.");
-    const view = z
+    const shapedView = normalizeWorldView(clean(await world.view()));
+    const parsedView = z
       .object({
         brief: z.string().optional(),
         people: z.array(z.unknown()),
         virtual_time: z.string().optional(),
         virtual_now: z.string().optional(),
       })
-      .parse(clean(await world.view()));
+      .safeParse(shapedView);
+    if (!parsedView.success) {
+      const keys =
+        shapedView && typeof shapedView === "object" && !Array.isArray(shapedView)
+          ? Object.keys(shapedView).slice(0, 24)
+          : [];
+      console.warn(JSON.stringify({ event: "world_view_unrecognized", keys }));
+      throw new Error(
+        "World view did not include a people list; received keys: " +
+          (keys.join(", ") || "(none)"),
+      );
+    }
+    const view = parsedView.data;
     check();
     const context = discoveryContext.parse({
       people: view.people,
@@ -407,9 +425,7 @@ export async function discoverAndCompile(
       check();
       const row = log.reserve(question.parse(q), model, role);
       try {
-        const result = z
-          .object({ persona_id: z.string().optional(), reply: z.string().optional() })
-          .parse(clean(await world.askPerson(row.personaId, row.question)));
+        const result = normalizeAskReply(clean(await world.askPerson(row.personaId, row.question)));
         if (result.persona_id && result.persona_id !== row.personaId) throw Error("Wrong persona");
         row.answer = result.reply;
         row.outcome = answered(result.reply) ? "answered" : "unanswered";

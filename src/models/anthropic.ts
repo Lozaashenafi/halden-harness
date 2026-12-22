@@ -9,6 +9,17 @@ const maxResponseBytes = 512 * 1024;
 // truncation while remaining below Anthropic's currently documented limit.
 const maxOutputTokenLimit = 32768;
 
+// Keep a safe, short reason so a network failure is diagnosable later.
+export function networkDiagnostic(error: unknown): string {
+  if (!(error instanceof Error)) return "network request failed";
+  const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
+  const code = typeof cause?.code === "string" ? cause.code : undefined;
+  const detail = typeof cause?.message === "string" ? cause.message : error.message;
+  const name = error.name || "Error";
+  const text = [name, code, detail].filter((part) => typeof part === "string" && part).join(": ");
+  return text.slice(0, 160);
+}
+
 const responseSchema = z.object({
   id: z.string().optional(),
   type: z.literal("message").optional(),
@@ -83,10 +94,7 @@ export class Anthropic implements Provider {
       });
     } catch (error) {
       if (signal.aborted) throw new ModelFailure("cancelled");
-      throw new ModelFailure(
-        "transport",
-        error instanceof Error ? error.name : "network request failed",
-      );
+      throw new ModelFailure("transport", networkDiagnostic(error));
     }
     if (!res.ok) {
       const diagnostic = "HTTP " + res.status;

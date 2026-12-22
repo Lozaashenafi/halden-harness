@@ -4,9 +4,13 @@ import { loadTrustedProductionProfile } from "./trusted-profile.js";
 
 /**
  * Resolve host-only production dependencies before the HTTP/relay listener
- * starts. The provider is created only when an operator profile is present;
- * provider construction validates credentials, model selection and budget
- * settings but performs no network request.
+ * starts.
+ *
+ * An operator profile keeps precedence. Without one, an unknown client is
+ * built autonomously: the configured provider is selected and the executable
+ * contracts come from the discovered mold. Explicit discovery-only mode still
+ * stops after evidence and mold capture. Provider construction validates
+ * credentials, model selection and budget settings but sends no request.
  */
 export async function loadProductionDependencies(
   env: NodeJS.ProcessEnv = process.env,
@@ -20,8 +24,11 @@ export async function loadProductionDependencies(
   )
     throw new Error("SIMHOURS_DISCOVERY_ONLY must be true or false.");
   const trusted = await loadTrustedProductionProfile(env);
-  if (!trusted && !discoveryOnly)
-    return { trusted: undefined, discovery: undefined, discoveryOnly: false } as const;
   const provider = providerFactory(env);
-  return { trusted, discovery: { provider }, discoveryOnly: !trusted && discoveryOnly } as const;
+  return {
+    trusted,
+    discovery: { provider },
+    discoveryOnly: !trusted && discoveryOnly,
+    autonomous: !trusted && !discoveryOnly,
+  } as const;
 }

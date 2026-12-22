@@ -3,7 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { z } from "zod";
 import { hash, write } from "../discovery/conversation-store.js";
-import { Packager } from "../packaging/builder.js";
+import { Packager, type Project } from "../packaging/builder.js";
 import { scan } from "../packaging/files.js";
 import type { Artifacts } from "../implementation/builder.js";
 import type { ReleaseGate } from "../examination/gate.js";
@@ -43,6 +43,8 @@ const record = z.strictObject({
   createIntent: z.iso.datetime().optional(),
   pushIntent: z.iso.datetime().optional(),
   repositoryConfirmedAt: z.iso.datetime().optional(),
+  issue: z.number().int().positive().safe().optional(),
+  issueAt: z.iso.datetime().optional(),
   committedAt: z.iso.datetime().optional(),
   pushedAt: z.iso.datetime().optional(),
   verifiedAt: z.iso.datetime().optional(),
@@ -192,6 +194,34 @@ export class Publisher {
       throw Error("Publication parent binding mismatch");
     return previous.repository;
   }
+  /**
+   * One GitHub issue per release, opened by the harness and named in the
+   * release commit. Issue linkage is evidence, so a failure here is recorded
+   * and does not stop a verified release.
+   */
+  private async recordIssue(job: Publication, pkg: Project): Promise<number | undefined> {
+    const a = job.authorization;
+    if (job.issue !== undefined) return job.issue;
+    const { product, run } = pkg.manifest.binding;
+    try {
+      const issue = await this.config.github.issue(
+        a,
+        "Release " + product + " " + a.version + " (run " + run + ")",
+        "Opened by the verified delivery harness.\n\n" +
+          "- product: " + product +
+          "\n- version: " + a.version +
+          "\n- run: " + run +
+          "\n- repository: " + a.owner + "/" + a.repository +
+          "\n- branch: " + a.branch +
+          "\n\nThis issue records the release that the harness built, examined and published.",
+      );
+      this.update(job, { issue, issueAt: this.timestamp() });
+      return issue;
+    } catch {
+      this.update(job, { diagnostic: "Release issue could not be created" });
+      return undefined;
+    }
+  }
   async publish(id: string) {
     if (locks.has(this.directory)) throw Error("Publication already in progress");
     const job = this.read(id),
@@ -261,6 +291,7 @@ export class Publisher {
         repositoryConfirmedAt: job.repositoryConfirmedAt ?? this.timestamp(),
         diagnostic: undefined,
       });
+      const issue = await this.recordIssue(job, pkg);
       const head = await this.config.github.head(a);
       if (job.commit && job.pushIntent && head === job.commit) {
         const confirmed = await this.config.github.find(a);
@@ -290,6 +321,7 @@ export class Publisher {
         job.created,
         this.secrets,
         checkPackage,
+        issue,
       );
       if (job.commit && job.commit !== commit) throw Error("Local commit changed during recovery");
       this.update(job, {

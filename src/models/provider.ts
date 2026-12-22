@@ -38,9 +38,40 @@ export class ModelFailure extends Error {
     this.diagnostic = safeDiagnostic;
   }
 }
+const transportAttempts = 3;
+const transportRetryDelayMs = 250;
+function pause(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+// A network blip must not fail a whole build. Transport failures are the only
+// ones retried: timeouts, cancellation and invalid output are not repeated.
 export async function invoke(provider: Provider, request: Request) {
   if (request.signal.aborted) throw new ModelFailure("cancelled");
   if (!(request.timeoutMs > 0)) throw new ModelFailure("timeout");
+  const started = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await invokeOnce(provider, request);
+    } catch (error) {
+      const transport = error instanceof ModelFailure && error.code === "transport";
+      const remaining = request.timeoutMs - (Date.now() - started);
+      if (!transport || attempt >= transportAttempts || request.signal.aborted) throw error;
+      if (remaining <= transportRetryDelayMs * attempt) throw error;
+      await pause(transportRetryDelayMs * attempt, request.signal);
+    }
+  }
+}
+
+async function invokeOnce(provider: Provider, request: Request) {
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(), Math.ceil(request.timeoutMs));
   const signal = AbortSignal.any([request.signal, timeout.signal]);

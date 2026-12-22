@@ -43,17 +43,23 @@ test("production startup resolves an explicit trusted profile and one provider w
   assert.equal(calls, 0);
 });
 
-test("startup without an operator profile does not silently select a model provider", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "production-no-profile-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+test("startup without an operator profile selects the provider for an autonomous build", async () => {
   let providerSelections = 0;
+  let calls = 0;
+  const provider = new ScriptedProvider(() => {
+    calls++;
+    return {};
+  });
   const result = await loadProductionDependencies({} as NodeJS.ProcessEnv, () => {
     providerSelections++;
-    return new ScriptedProvider(() => ({}));
+    return provider;
   });
   assert.equal(result.trusted, undefined);
-  assert.equal(result.discovery, undefined);
-  assert.equal(providerSelections, 0);
+  assert.equal(result.discovery?.provider, provider);
+  assert.equal(result.discoveryOnly, false);
+  assert.equal(result.autonomous, true);
+  assert.equal(providerSelections, 1);
+  assert.equal(calls, 0);
 });
 
 test("explicit discovery-only startup selects the configured provider but does not dispatch", async (t) => {
@@ -112,13 +118,19 @@ test("preflight rejects discovery-only mode without an explicit provider and bud
   assert.ok(result.errors.some((error) => error.includes("LOCAL_MODEL_ENABLED=true")));
 });
 
-test("preflight keeps the default no-profile production mode blocked without a spurious path error", () => {
+test("preflight allows the no-profile autonomous build and does not fake a path error", () => {
   const result = preflight({} as NodeJS.ProcessEnv);
-  assert.equal(result.ok, false);
+  // Without a profile an unknown client is built from its discovered mold, so
+  // a missing profile is a warning, not an error.
+  assert.equal(result.ok, true, result.errors.join("; "));
   assert.deepEqual(
     result.errors.filter((error) => error.includes("SIMHOURS_TRUSTED_PROFILE")),
-    ["SIMHOURS_TRUSTED_PROFILE is required for generic production builds/releases."],
+    [],
   );
+  assert.ok(
+    result.warnings.some((warning) => warning.includes("built autonomously from its discovered mold")),
+  );
+  assert.deepEqual(result.report.trustedProfile, { configured: false, filePresent: false });
 });
 
 test("a configured profile with invalid model configuration fails startup without fallback", async (t) => {
