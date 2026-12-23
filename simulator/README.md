@@ -11,7 +11,41 @@ npm run sim:start          # Start the fake world, fake app and real harness fro
 npm run test:simulation    # Run the 9 end-to-end scenarios and print the report
 npm test                   # Existing harness unit tests
 npm run build              # TypeScript build for src/
+npm run demo:live         # Live demo: real model, real answers, local git remote, viewer page
 ```
+
+## Live demo
+
+`npm run demo:live` runs the real production workflow on this machine. No Sim
+Hours account is needed. It uses a fictional client, a local world and local
+people. The people answer each question with a real model.
+
+Two modes:
+
+- Default: the host has no trusted profile. It derives the contracts from the
+  discovered mold, as it does for an unknown client in the sandbox. The run may
+  fail if the model does not follow the strict mold schema. That failure is a
+  real result, not a bug in the demo.
+- `DEMO_SCRIPTED_PLANNER=true`: the deterministic library fixture plans the
+  mold, while the person still answers with a real model. This is the path that
+  reaches a live release today.
+
+The demo opens a viewer page that shows each step, each question with its
+answer, and the final release (repository and commit).
+
+Environment:
+
+- `LOCAL_MODEL_ENABLED=true`, `LOCAL_MODEL_BUDGET_USD`, `MODEL_MAX_REQUEST_USD`,
+  `MODEL_ID` and `MODEL_PROVIDER` select the planning model. The initial local
+  budget is USD 3.00.
+- `DEMO_MODEL=openrouter` uses OpenRouter for the planner.
+- `DEMO_PERSON_MODEL=openrouter` uses OpenRouter for the person answers; the
+  person must answer inside the 8 second world tool timeout.
+- `DEMO_PERSONA_BUDGET_USD` caps the person answers (default USD 0.40).
+- `DEMO_ALLOW_HIGH_BUDGET=true` permits a local budget above USD 3.00.
+- `DEMO_SCRIPTED_PLANNER=true` uses the deterministic planner.
+
+Set the budgets low. A real run spends real money.
 
 `sim:start` prints the local URLs, tokens, signing secret and storage directory.
 All services use loopback HTTP on local ports.

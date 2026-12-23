@@ -54,12 +54,14 @@ export type PushReleaseOptions = Omit<PushProjectOptions, "project"> & {
   version: string;
 };
 
-/** Verify the examined package, then push the exact package as one commit. */
+/** Build and verify the examined package, then push the exact package as one commit. */
 export async function pushReleaseToRemote(options: PushReleaseOptions): Promise<RemoteRelease> {
   const packager = new Packager(options.artifacts, options.gate);
   return pushProjectToRemote({
     ...options,
-    project: packager.verify(options.version),
+    // The workflow releases directly, so this is the first packaging step.
+    // packageProduct verifies an existing package and builds a missing one.
+    project: await packager.packageProduct(options.version),
   });
 }
 

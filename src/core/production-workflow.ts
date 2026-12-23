@@ -70,6 +70,8 @@ type ProductionOrderProcessorOptions = {
   onAutonomousProfile?: (local: LocalProfile) => void;
   /** Sandbox Git remote base URL (SIMHOURS_GIT_REMOTE). Each product is one repository under it. */
   gitRemote?: string;
+  /** Local bare-repository root for a demo or test remote instead of an http remote. */
+  gitLocalRoot?: string;
   signal?: AbortSignal;
 };
 
@@ -376,6 +378,7 @@ export function createProductionOrderProcessor(
           options.examination,
           options.signal,
           options.gitRemote,
+          options.gitLocalRoot,
         );
         return;
       }
@@ -403,6 +406,7 @@ async function releaseGenericCandidate(
   configuredExamination: ExaminationConfig | undefined,
   signal?: AbortSignal,
   gitRemote?: string,
+  gitLocalRoot?: string,
 ) {
   const expires = Date.parse(order.world.expires_at);
   const valid = () => !signal?.aborted && Number.isFinite(expires) && Date.now() < expires;
@@ -454,6 +458,7 @@ async function releaseGenericCandidate(
         version: mold.version,
         remoteBase: gitRemote,
         token: process.env.SIMHOURS_GIT_TOKEN?.trim() || undefined,
+        localRoot: gitLocalRoot,
         valid,
       });
       workflow.markStep(order.order_id, "git_published", {

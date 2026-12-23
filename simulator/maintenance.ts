@@ -130,7 +130,8 @@ export async function plant(
     interview?: {
       people: { id: string; role: string }[];
       brief: string;
-      reply: (persona: string, question: string) => string;
+      /** May be async: a live demo can answer each question with a real model. */
+      reply: (persona: string, question: string) => string | Promise<string>;
     };
     call: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   },
@@ -183,7 +184,7 @@ export async function plant(
           ? {
               persona_id: arg.persona_id,
               reply: adapter?.interview
-                ? adapter.interview.reply(arg.persona_id, arg.question)
+                ? await adapter.interview.reply(arg.persona_id, arg.question)
                 : adapter?.library
                   ? "Hold one copy when stock is positive. Otherwise join the queue."
                   : adapter && arg.question.includes("routine dispatch")
@@ -196,7 +197,16 @@ export async function plant(
                         (arg.question.includes("revised") ? 7 : interval) +
                         " days.",
             }
-          : null;
+          : op === "practice_reset"
+            ? { ok: true, reset: true }
+            : op === "mark_build_complete"
+              ? {
+                  order_id: arg.order_id,
+                  product_id: arg.release?.product_id ?? arg.order_id,
+                  version: arg.release?.version,
+                  accepted: true,
+                }
+              : null;
     res.setHeader("content-type", "application/json");
     res.end(
       JSON.stringify({

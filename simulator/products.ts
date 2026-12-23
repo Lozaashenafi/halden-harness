@@ -394,6 +394,8 @@ export async function fixture(
   domain: "plant" | "library" = "plant",
   interval = 14,
   worldPort?: number,
+  /** A live demo replaces the scripted person replies with a real model. */
+  options: { reply?: (persona: string, question: string) => string | Promise<string> } = {},
 ) {
   const library = domain === "library",
     policy = contracts(library);
@@ -447,7 +449,7 @@ export async function fixture(
           interview: {
             people: [{ id: "shelf-83", role: "Librarian" }],
             brief: "Cedar Library handles fictional copy reservations through its verified catalog service.",
-            reply: (_persona: string, question: string) => {
+            reply: options.reply ?? ((_persona: string, question: string) => {
               const q = question.toLowerCase();
               if (/negative|below zero|less than zero|stock\s*<\s*0/.test(q))
                 return "A negative stock value is invalid. Reject the request before calling book_hold or queue_join and do not change inventory, queue, or reservation state. The catalog value must be nonnegative; ask the librarian to correct it.";
@@ -464,7 +466,7 @@ export async function fixture(
               if (/state|persist|remaining|catalog/.test(q))
                 return "The verified catalog supplies current nonnegative stock. Persist the reservation outcome; decrement remaining stock only after a confirmed book_hold. Queue outcomes do not decrement stock.";
               return "Requests contain an ISBN, unique reservation ID, and catalog stock. Reject malformed or negative stock before service calls. Positive stock uses one confirmed book_hold; zero stock uses one queue_join. No automatic retry is allowed.";
-            },
+            }),
           },
         }
       : {}),

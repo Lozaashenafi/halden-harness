@@ -158,6 +158,7 @@ export function createProductionRuntime({
   allowDiscoveryOnlyWithoutProfile = false,
   autonomousBuild = false,
   gitRemote = process.env.SIMHOURS_GIT_REMOTE?.trim() || undefined,
+  gitLocalRoot = process.env.SIMHOURS_GIT_LOCAL_ROOT?.trim() || undefined,
 }: {
   storageDir?: string;
   now?: () => number;
@@ -175,6 +176,8 @@ export function createProductionRuntime({
   autonomousBuild?: boolean;
   /** Sandbox Git remote base URL for product repositories (SIMHOURS_GIT_REMOTE). */
   gitRemote?: string;
+  /** Local bare-repository root for a demo remote instead of an http remote. */
+  gitLocalRoot?: string;
 } = {}) {
   const root = path.join(storageDir, "runtime-v1");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -324,6 +327,7 @@ export function createProductionRuntime({
       allowDiscoveryOnlyWithoutProfile,
       autonomousBuild,
       gitRemote,
+      gitLocalRoot,
       onAutonomousProfile: (derived) => {
         autonomousLocal = derived;
       },
