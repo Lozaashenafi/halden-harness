@@ -11,7 +11,7 @@ npm run sim:start          # Start the fake world, fake app and real harness fro
 npm run test:simulation    # Run the 9 end-to-end scenarios and print the report
 npm test                   # Existing harness unit tests
 npm run build              # TypeScript build for src/
-npm run demo:live         # Live demo: real model, real answers, local git remote, viewer page
+npm run demo:live         # Live demo: Start button, real model, real answers, GitHub push, viewer page
 ```
 
 ## Live demo
@@ -30,8 +30,17 @@ Two modes:
   mold, while the person still answers with a real model. This is the path that
   reaches a live release today.
 
-The demo opens a viewer page that shows each step, each question with its
-answer, and the final release (repository and commit).
+The demo opens a viewer page. The run does not start on its own: press **Start
+the simulation**. The page shows the six phases with the current one lit, the six
+questions and the model answers as a chat, the count of answered questions, the
+mold the host learned (people, service contracts, rules, completeness), the
+workflow steps with their times, and the release (repository and commit).
+
+When `GITHUB_TOKEN` and `GITHUB_OWNER` are set, each run creates a private GitHub
+repository for the product and pushes the released version to it. The viewer
+shows the repository link and the commit. `DEMO_GITHUB_PUSH=false` keeps the
+release in a local bare repository instead. If GitHub does not answer, the run
+tells you and uses the local remote, so the demo still finishes.
 
 Environment:
 

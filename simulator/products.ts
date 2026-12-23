@@ -113,7 +113,8 @@ const delivery = (kind: string, payload: Contract, response: string) => ({
   response,
 });
 function finish(input: any, library: boolean, policy: Policy): Analysis {
-  const r = input.records[0];
+  const rows = input.records as any[];
+  const r = rows[0];
   const base = analysis(library ? { records: [r, r] } : input);
   const spec = base.spec!;
   spec.services = Object.entries(policy.tools).map(([name, c]) => ({
@@ -157,7 +158,10 @@ function finish(input: any, library: boolean, policy: Policy): Analysis {
       functional: ["Reserve or enqueue"],
       constraints: ["Stock cannot be negative"],
       reason: r.answer,
-      evidence: [r.id],
+      // Every answered question grounds the specification. The library policy
+      // allows one publication rule (B1), so the other answers support the
+      // specification and its examples instead of inventing extra rules.
+      evidence: rows.map((row) => row.id),
       application: {
         deliveries: [delivery("copy.request", book, "Held or queued")],
         schedules: [],
@@ -171,7 +175,7 @@ function finish(input: any, library: boolean, policy: Policy): Analysis {
         acceptance: ["Queue unavailable titles"],
         coverage: ["Both stock branches"],
         invariants: ["Never hold unavailable copies"],
-        examples: [{ example: r.answer, evidence: r.id }],
+        examples: rows.map((row) => ({ example: row.answer, evidence: row.id })),
         duplicates: ["Replay reservation"],
         failures: ["Catalog unavailable"],
       },
@@ -390,12 +394,30 @@ export function cases(m: Mold): Case[] {
   ];
   return suite.map(bindProduct);
 }
+/**
+ * The six questions the demo host asks the librarian. The first one carries the
+ * fulfilment rule; the rest check authorization, input, duplicates, failures
+ * and the pending list.
+ */
+export const LIBRARY_QUESTIONS = [
+  "How does stock determine reservation fulfilment?",
+  "Who may send a reservation request, and what approval is needed?",
+  "How must the app handle a request with a missing field or a negative stock value?",
+  "What must happen when the same reservation ID arrives twice?",
+  "What must the app do when a service call fails or its outcome is uncertain?",
+  "What does the librarian see for a reservation that stays pending?",
+];
+
 export async function fixture(
   domain: "plant" | "library" = "plant",
   interval = 14,
   worldPort?: number,
   /** A live demo replaces the scripted person replies with a real model. */
-  options: { reply?: (persona: string, question: string) => string | Promise<string> } = {},
+  options: {
+    reply?: (persona: string, question: string) => string | Promise<string>;
+    /** The interview the scripted planner asks, in order. Defaults to the library list. */
+    questions?: string[];
+  } = {},
 ) {
   const library = domain === "library",
     policy = contracts(library);
@@ -489,8 +511,18 @@ export async function fixture(
     if (input.stage === "implement") return propose(input.mold);
     const requiredLabels = Object.keys(input.implementationContract?.requirements ?? {});
     if (requiredLabels.length && !input.parent) {
-      if (library && input.records.length === 0)
-        return ask(input.context.people[0].id, requiredLabels[0]!, "How does stock determine reservation fulfilment?");
+      if (library) {
+        // The demo interview is one ordered list, so a viewer sees the same six
+        // questions and a fresh answer to each one.
+        const questions = options.questions ?? LIBRARY_QUESTIONS.slice(0, 1);
+        if (input.records.length < questions.length)
+          return ask(
+            input.context.people[0].id,
+            requiredLabels[0]!,
+            questions[input.records.length]!,
+          );
+        return finish(input, library, policy);
+      }
       if (!library && input.records.length < 3) {
         const questionIndex = [0, 2, 1][input.records.length]!;
         const questions = [
@@ -501,7 +533,7 @@ export async function fixture(
         const personaIndex = input.records.length === 0 ? 0 : 1;
         return ask(input.context.people[personaIndex].id, requiredLabels[questionIndex]!, questions[input.records.length]!);
       }
-      if (input.records.length === (library ? 1 : 3)) return finish(input, library, policy);
+      if (input.records.length === 3) return finish(input, library, policy);
     }
     if (library && !input.records.length)
       return ask(

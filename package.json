@@ -1,7 +1,7 @@
 {
   "name": "halden-harness",
   "version": "1.0.0",
-  "description": "",
+  "description": "Verified delivery harness for the Sim Hours Factory contract v1",
   "main": "index.js",
   "scripts": {
     "test": "tsx --test tests/*.test.ts",

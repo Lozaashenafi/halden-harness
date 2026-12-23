@@ -1,3 +1,8 @@
+# History: milestone setup notes (M3 to M6)
+
+This file is the old README. It keeps the setup and validation notes for each
+milestone. For the project overview, start with [README.md](README.md).
+
 # Verified Delivery Harness — Milestone 6
 
 M6 adds a real Anthropic Claude provider, a separate Gemini external MCP test client and an explicitly authorized real GitHub publication path behind the existing M5 publisher. All M1–M5 behavior remains in place. Automated tests use mocked model and GitHub responses and local loopback services. No paid model call and no real GitHub mutation occurs by default.
@@ -138,8 +143,6 @@ The resume command revalidates/signs the exact stored package and requires an in
 - Automated tests use mocked Anthropic/OpenRouter APIs and local signed MCP calls. Any actual Claude or OpenRouter requests and real GitHub operations are recorded in the current handover; they are not inferred from a passing local suite.
 - External certification and a graded Sim Hours sandbox run remain unsupported. The image, the sandbox Git push and release issues exist in code and in local checks; none has run against Sim Hours yet.
 - Credentials stay in `.env` or operator-local key files outside the repository. Never commit them or place them in generated packages or reports.
-
-## Run M5 locally
 
 ## Run M5 locally
 

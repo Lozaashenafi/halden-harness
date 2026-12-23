@@ -33,37 +33,3 @@ export type DeliveryRecord = {
   created_at: string;
   updated_at: string;
 };
-
-/**
- * Refund policy types for the generic refund utility.
- *
- * Refund decisions are product logic, not part of Factory contract v1.
- * The order value is kept as unknown so the utility is not tied to the
- * factory order shape.
- */
-export type RefundContext = {
-  order: unknown;
-  delivery_error: string;
-  at: string;
-};
-
-export type RefundDecision = {
-  refund: boolean;
-  amount?: number;
-  reason?: string;
-};
-
-export type RefundPolicy = (
-  context: RefundContext,
-) => Promise<RefundDecision> | RefundDecision;
-
-export type RefundProvider = (
-  context: RefundContext,
-  decision: RefundDecision,
-) => Promise<unknown> | unknown;
-
-export type DeliveryRefund = {
-  decision: RefundDecision;
-  applied: boolean;
-  error?: string;
-};
